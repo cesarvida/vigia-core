@@ -1,0 +1,25 @@
+# Base de datos local: PostgreSQL 16 + TimescaleDB.
+# Arranque: docker compose up -d   ·   Parada: docker compose down
+# El esquema de db/init/ solo se aplica la primera vez, con el volumen vacío.
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    container_name: vigia-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?define POSTGRES_USER en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env}
+      POSTGRES_DB: ${POSTGRES_DB:?define POSTGRES_DB en .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - vigia-pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  vigia-pgdata:

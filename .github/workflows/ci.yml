@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  calidad:
+    name: Lint, tipos y tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+      - name: Instalar dependencias
+        run: uv sync --locked
+      - name: ruff check
+        run: uv run ruff check .
+      - name: ruff format
+        run: uv run ruff format --check .
+      - name: mypy
+        run: uv run mypy
+      - name: pytest
+        run: uv run pytest -q
+
+  base-de-datos:
+    name: La BD arranca con un comando
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: .env de prueba
+        run: cp .env.example .env
+      - name: docker compose up
+        run: docker compose up -d --wait
+      - name: Comprobar esquema e hipertablas
+        run: |
+          n=$(docker compose exec -T db psql -U vigia -d vigia -tAc \
+            "SELECT count(*) FROM timescaledb_information.hypertables")
+          echo "hipertablas: $n"
+          test "$n" -eq 3
+      - name: Logs si falla
+        if: failure()
+        run: docker compose logs db
