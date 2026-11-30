@@ -13,7 +13,7 @@ jobs:
     name: Lint, tipos y tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
@@ -32,7 +32,7 @@ jobs:
     name: La BD arranca con un comando
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: .env de prueba
         run: cp .env.example .env
       - name: docker compose up
