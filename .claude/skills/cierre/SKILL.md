@@ -17,4 +17,4 @@ disable-model-invocation: true
 6. Actualiza ../vigia-ml/docs/ESTADO.md: fase, tarea, horas acumuladas según Notion y bloqueos.
    Haz commit en vigia-ml también.
 7. Pregúntame qué he aprendido y guárdalo con mis palabras en «Aprendido».
-8. Recuérdame pulsar ■ Parar.
+8. Dime a qué hora ha quedado el Fin de la sesión.
