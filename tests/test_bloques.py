@@ -125,13 +125,13 @@ def test_lector_rpc_reintenta_solo_los_bloques_limitados() -> None:
 
     def rpc(peticion: httpx.Request) -> httpx.Response:
         lote = json.loads(peticion.content)
-        pedidos.append([p["id"] for p in lote])
+        pedidos.append([int(p["params"][0], 16) for p in lote])
         primera = len(pedidos) == 1
         return httpx.Response(
             200,
             json=[
                 {"jsonrpc": "2.0", "id": p["id"], "error": {"code": 429, "message": "lento"}}
-                if primera and p["id"] % 2 == 0
+                if primera and int(p["params"][0], 16) % 2 == 0
                 else {
                     "jsonrpc": "2.0",
                     "id": p["id"],

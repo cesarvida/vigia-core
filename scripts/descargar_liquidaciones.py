@@ -17,6 +17,7 @@ import hypersync
 import numpy as np
 
 from vigia.indexer import bloques as B
+from vigia.indexer import eventos as E
 from vigia.indexer import liquidaciones as L
 
 DESDE, HASTA = 51_810_776, 62_760_776
@@ -38,11 +39,11 @@ async def main() -> None:
     for evento in (L.MORPHO_LIQUIDATE, L.AAVE_LIQUIDATION_CALL):
         inicio = time.monotonic()
 
-        def progreso(bloque: int, ev: L.Evento = evento) -> None:
+        def progreso(bloque: int, ev: E.Evento = evento) -> None:
             hecho = (min(bloque, hasta) - desde) / (hasta - desde)
             print(f"\r  {ev.protocolo}: {hecho:6.1%}", end="", flush=True)
 
-        logs = await L.descargar(cliente, evento, desde, hasta, al_avanzar=progreso)
+        logs = await E.descargar(cliente, evento, desde, hasta, al_avanzar=progreso)
         tabla = L.a_tabla(evento, logs)
         ruta = DATOS / f"liq_{evento.protocolo}.parquet"
         DATOS.mkdir(exist_ok=True)

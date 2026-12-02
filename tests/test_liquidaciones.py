@@ -4,10 +4,11 @@ from typing import Any
 
 import pytest
 
+from vigia.indexer import eventos as E
 from vigia.indexer import liquidaciones as L
 
 # Log real de Morpho Blue en Base (bloque 60.000.376), tal como lo devuelve HyperSync.
-MORPHO_REAL = L.LogCrudo(
+MORPHO_REAL = E.LogCrudo(
     bloque=60_000_376,
     ts=0x6B006EB2,
     tx_hash="0x037318fa33bd98e4549d93bd53da77579ff3a0429c7f9dc5925b10f8fa080c00",
@@ -35,7 +36,7 @@ def palabra_num(n: int) -> str:
     return f"{n:064x}"
 
 
-AAVE_FALSO = L.LogCrudo(
+AAVE_FALSO = E.LogCrudo(
     bloque=55_000_000,
     ts=1_762_000_000,
     tx_hash="0xabc",
@@ -63,9 +64,9 @@ def test_topic0_de_las_firmas() -> None:
 
 
 def test_palabras_exige_multiplos_de_32_bytes() -> None:
-    assert L.palabras("0x" + "00" * 64) == ["0" * 64, "0" * 64]
+    assert E.palabras("0x" + "00" * 64) == ["0" * 64, "0" * 64]
     with pytest.raises(ValueError):
-        L.palabras("0x" + "00" * 33)
+        E.palabras("0x" + "00" * 33)
 
 
 def test_decodifica_morpho_real() -> None:
@@ -93,18 +94,18 @@ def test_decodifica_aave() -> None:
 
 def test_importes_enormes_sin_perder_precision() -> None:
     maximo = 2**256 - 1
-    log = L.LogCrudo(**{**MORPHO_REAL.__dict__, "data": "0x" + palabra_num(maximo) * 5})
+    log = E.LogCrudo(**{**MORPHO_REAL.__dict__, "data": "0x" + palabra_num(maximo) * 5})
     assert L.decodificar_morpho(log)["repaid_assets"] == str(maximo)  # 78 dígitos exactos
 
 
 def test_formato_inesperado_da_error() -> None:
-    corto = L.LogCrudo(**{**MORPHO_REAL.__dict__, "topics": MORPHO_REAL.topics[:3]})
+    corto = E.LogCrudo(**{**MORPHO_REAL.__dict__, "topics": MORPHO_REAL.topics[:3]})
     with pytest.raises(ValueError):
         L.decodificar_morpho(corto)
 
 
 def test_a_tabla_quita_duplicados_y_ordena() -> None:
-    otro = L.LogCrudo(**{**MORPHO_REAL.__dict__, "bloque": 59_000_000, "log_index": 1})
+    otro = E.LogCrudo(**{**MORPHO_REAL.__dict__, "bloque": 59_000_000, "log_index": 1})
     tabla = L.a_tabla(L.MORPHO_LIQUIDATE, [MORPHO_REAL, otro, MORPHO_REAL])
     assert tabla.height == 2
     assert tabla["bloque"].to_list() == [59_000_000, 60_000_376]
@@ -144,7 +145,7 @@ class ClienteFalso:
 
 def test_descargar_sigue_las_paginas() -> None:
     cliente = ClienteFalso([([100, 150], 200), ([], 300), ([299], 301)])
-    logs = asyncio.run(L.descargar(cliente, L.MORPHO_LIQUIDATE, 100, 300))
+    logs = asyncio.run(E.descargar(cliente, L.MORPHO_LIQUIDATE, 100, 300))
     assert [lg.bloque for lg in logs] == [100, 150, 299]
     assert [lg.ts for lg in logs] == [1100, 1150, 1299]
     assert cliente.desde == [100, 200, 300]  # cada página empieza donde acabó la anterior
@@ -153,4 +154,4 @@ def test_descargar_sigue_las_paginas() -> None:
 def test_descargar_detecta_que_no_avanza() -> None:
     cliente = ClienteFalso([([], 100)])
     with pytest.raises(RuntimeError):
-        asyncio.run(L.descargar(cliente, L.MORPHO_LIQUIDATE, 100, 300))
+        asyncio.run(E.descargar(cliente, L.MORPHO_LIQUIDATE, 100, 300))

@@ -10,15 +10,15 @@ La tabla se construye con un muestreo adaptativo:
    muestrear con ``paso_fino`` (por defecto, 100) para localizar el cambio con precisión.
 """
 
-import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-import httpx
 import numpy as np
 import numpy.typing as npt
 import polars as pl
+
+from vigia.rpc import cliente_rpc
 
 LectorMarcas = Callable[[Sequence[int]], dict[int, int]]
 """Recibe números de bloque y devuelve {bloque: marca de tiempo Unix en segundos}."""
@@ -26,71 +26,20 @@ LectorMarcas = Callable[[Sequence[int]], dict[int, int]]
 ESQUEMA = {"bloque": pl.Int64, "ts": pl.Int64}
 
 
-LIMITE_PETICIONES = 429  # código HTTP y JSON-RPC de «demasiadas peticiones»
+def lector_rpc(url: str, **opciones: Any) -> LectorMarcas:
+    """Lector de marcas de tiempo con ``eth_getBlockByNumber`` en lotes JSON-RPC.
 
-
-def lector_rpc(
-    url: str,
-    lote: int = 20,
-    timeout: float = 30.0,
-    reintentos: int = 6,
-    pausa_base: float = 1.0,
-    espera: Callable[[float], None] = time.sleep,
-    transport: httpx.BaseTransport | None = None,
-) -> LectorMarcas:
-    """Crea un lector de marcas de tiempo que usa ``eth_getBlockByNumber`` en lotes JSON-RPC.
-
-    Si el proveedor limita la velocidad (429), reintenta solo los bloques pendientes con
-    espera exponencial: ``pausa_base``, el doble, el cuádruple… hasta ``reintentos`` veces.
-
-    La URL puede contener una clave de API: nunca se incluye en los mensajes de error.
-    ``espera`` y ``transport`` solo se cambian en los tests, para no dormir ni usar la red.
+    ``opciones`` se pasan a :func:`vigia.rpc.cliente_rpc` (tamaño de lote, reintentos…).
     """
-
-    def pedir(cliente: httpx.Client, bloques: Sequence[int]) -> list[dict[str, Any]] | None:
-        """Respuestas del lote, o None si el proveedor ha limitado todo el lote."""
-        peticion = [
-            {"jsonrpc": "2.0", "id": b, "method": "eth_getBlockByNumber", "params": [hex(b), False]}
-            for b in bloques
-        ]
-        try:
-            r = cliente.post(url, json=peticion)
-        except httpx.HTTPError as e:
-            raise RuntimeError(f"Fallo de red leyendo bloques: {type(e).__name__}") from None
-        if r.status_code == LIMITE_PETICIONES:
-            return None
-        if r.is_error:
-            raise RuntimeError(f"El RPC respondió {r.status_code} leyendo bloques")
-        respuesta: list[dict[str, Any]] = r.json()
-        return respuesta
+    llamar = cliente_rpc(url, **opciones)
 
     def leer(bloques: Sequence[int]) -> dict[int, int]:
+        respuestas = llamar([("eth_getBlockByNumber", [hex(b), False]) for b in bloques])
         marcas: dict[int, int] = {}
-        with httpx.Client(timeout=timeout, transport=transport) as cliente:
-            for i in range(0, len(bloques), lote):
-                pendientes = list(bloques[i : i + lote])
-                for intento in range(reintentos + 1):
-                    respuesta = pedir(cliente, pendientes)
-                    limitados = pendientes if respuesta is None else []
-                    for res in respuesta or []:
-                        error = res.get("error")
-                        if error and error.get("code") == LIMITE_PETICIONES:
-                            limitados.append(int(res["id"]))
-                        elif error or res.get("result") is None:
-                            raise RuntimeError(
-                                f"El RPC no devolvió el bloque {res.get('id')}: {error}"
-                            )
-                        else:
-                            marcas[int(res["id"])] = int(res["result"]["timestamp"], 16)
-                    if not limitados:
-                        break
-                    if intento == reintentos:
-                        raise RuntimeError(
-                            f"Límite de peticiones del RPC: {len(limitados)} bloques sin leer "
-                            f"tras {reintentos} reintentos"
-                        )
-                    espera(pausa_base * 2**intento)
-                    pendientes = limitados
+        for b, res in zip(bloques, respuestas, strict=True):
+            if res.get("error") or res.get("result") is None:
+                raise RuntimeError(f"El RPC no devolvió el bloque {b}: {res.get('error')}")
+            marcas[b] = int(res["result"]["timestamp"], 16)
         return marcas
 
     return leer
