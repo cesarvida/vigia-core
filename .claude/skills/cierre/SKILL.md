@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 1. Resume lo hecho en 2-5 líneas (qué, archivos y commits). Comprueba que pasan pytest, ruff y mypy; haz commit.
 2. En Notion, en la sesión abierta de la tarea en curso: rellena «Qué hice», «Modelo» y «Commits».
-   Si no tiene Fin y te lo pido, pon Fin = ahora.
+   Pon Fin = ahora, salvo que te diga otra hora (por ejemplo, si paré antes).
 3. En la tarea: actualiza «Siguiente paso» y «Notas». Si se cumple «Hecho cuando…», pon Estado = Hecha
    y dime cuál es la siguiente.
 4. Si la tarea va por más de 1,5 veces sus horas estimadas, propón nuevas estimaciones para lo que
