@@ -14,7 +14,8 @@ from typing import Any
 
 import polars as pl
 
-from vigia.indexer.eventos import Evento, LogCrudo, a_direccion, a_entero, palabras
+from vigia.indexer import morpho
+from vigia.indexer.eventos import LogCrudo, a_direccion, a_entero, palabras
 
 WAD = 10**18
 """Escala de Morpho para números con decimales: 1,0 se guarda como 10^18."""
@@ -22,13 +23,7 @@ WAD = 10**18
 CURSOR_LIQUIDACION = 3 * 10**17  # 0,3
 LIF_MAXIMO = 115 * 10**16  # 1,15
 
-CREATE_MARKET = Evento(
-    protocolo="morpho",
-    direccion="0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
-    firma=(
-        "CreateMarket(bytes32 indexed id, (address,address,address,address,uint256) marketParams)"
-    ),
-)
+CREATE_MARKET = morpho.evento("CreateMarket")
 
 
 def lif_wad(lltv: int) -> int:
