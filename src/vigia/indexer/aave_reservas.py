@@ -1,0 +1,206 @@
+"""Reglas de riesgo de Aave V3: configuración de cada activo (reserva) y de cada modo e-Mode.
+
+A diferencia de Morpho, la gobernanza de Aave puede cambiar estas reglas, así que se leen del Pool y
+se guardan con el bloque en que se leyeron (ADR-001). Solo se añade una fila cuando algo cambia.
+
+El Pool guarda la configuración de un activo en un único número de 256 bits, el «mapa de bits»: cada
+grupo de bits es un dato. Los porcentajes van en puntos básicos (8300 = 83 %) y el bonus de
+liquidación incluye el 100 % (10500 = 5 % de premio para el liquidador).
+
+Los campos se llaman igual que en el contrato y en las columnas de las tablas ``aave.*``.
+"""
+
+from collections.abc import Sequence
+from dataclasses import astuple, dataclass, fields
+from datetime import UTC, datetime
+from typing import Any
+
+from vigia.indexer import aave, abi
+from vigia.indexer.carga import Conexion
+from vigia.indexer.eventos import a_direccion, palabras
+from vigia.rpc import LlamarLote
+from vigia.tokens import decodificar_texto, leer_tokens
+
+# Posición de cada dato en el mapa de bits: (primer bit, número de bits).
+# Fuente: DataTypes.ReserveConfigurationMap del código verificado del Pool de Base (v3.8).
+CAMPOS = {
+    "ltv": (0, 16),
+    "liquidation_threshold": (16, 16),
+    "liquidation_bonus": (32, 16),
+    "decimals": (48, 8),
+    "active": (56, 1),
+    "frozen": (57, 1),
+    "borrowing_enabled": (58, 1),
+    "paused": (60, 1),
+    "flashloan_enabled": (63, 1),
+    "reserve_factor": (64, 16),
+    "borrow_cap": (80, 36),
+    "supply_cap": (116, 36),
+    "liquidation_protocol_fee": (152, 16),
+}
+
+
+@dataclass(frozen=True)
+class Reserva:
+    asset: str
+    reserve_id: int
+    symbol: str
+    a_token: str
+    debt_token: str
+    decimals: int
+    ltv: int
+    liquidation_threshold: int
+    liquidation_bonus: int
+    liquidation_protocol_fee: int
+    reserve_factor: int
+    borrow_cap: int
+    supply_cap: int
+    active: bool
+    frozen: bool
+    paused: bool
+    borrowing_enabled: bool
+    flashloan_enabled: bool
+
+
+@dataclass(frozen=True)
+class EMode:
+    """Modo de eficiencia: reglas mejores si el colateral y la deuda son del mismo grupo."""
+
+    category: int
+    label: str
+    ltv: int
+    liquidation_threshold: int
+    liquidation_bonus: int
+    isolated: bool
+    collateral: tuple[str, ...]
+    borrowable: tuple[str, ...]
+    ltvzero: tuple[str, ...]
+
+
+def decodificar_mapa(mapa: int) -> dict[str, int | bool]:
+    """Mapa de bits de configuración → diccionario con cada dato."""
+    datos: dict[str, int | bool] = {}
+    for nombre, (inicio, ancho) in CAMPOS.items():
+        valor = (mapa >> inicio) & ((1 << ancho) - 1)
+        datos[nombre] = bool(valor) if ancho == 1 else valor
+    return datos
+
+
+def activos_del_mapa(mapa: int, por_id: dict[int, str]) -> tuple[str, ...]:
+    """Mapa de bits de un e-Mode → activos que incluye: el bit número i es el activo de id i."""
+    return tuple(activo for i, activo in por_id.items() if mapa >> i & 1)
+
+
+def _argumento(valor: int | str) -> str:
+    texto = f"{valor:x}" if isinstance(valor, int) else valor.removeprefix("0x")
+    return texto.rjust(64, "0")
+
+
+def _llamada(firma: str, *argumentos: int | str) -> str:
+    return abi.selector(firma) + "".join(map(_argumento, argumentos))
+
+
+def leer_ids(llamar: LlamarLote, bloque: int) -> dict[int, str]:
+    """Identificador numérico → activo. Salta los que se hayan retirado (dirección cero)."""
+    [total] = aave.leer_pool(llamar, [_llamada("getReservesCount()")], bloque)
+    llamadas = [_llamada("getReserveAddressById(uint16)", i) for i in range(int(total, 16))]
+    direcciones = map(a_direccion, aave.leer_pool(llamar, llamadas, bloque))
+    return {i: d for i, d in enumerate(direcciones) if int(d, 16)}
+
+
+def leer_reservas(llamar: LlamarLote, bloque: int) -> list[Reserva]:
+    por_id = leer_ids(llamar, bloque)
+
+    def de_cada_activo(firma: str) -> list[str]:
+        return aave.leer_pool(llamar, [_llamada(firma, a) for a in por_id.values()], bloque)
+
+    mapas = de_cada_activo("getConfiguration(address)")
+    atokens = de_cada_activo("getReserveAToken(address)")
+    deudas = de_cada_activo("getReserveVariableDebtToken(address)")
+    tokens = {f["direccion"]: f for f in leer_tokens(llamar, por_id.values()).to_dicts()}
+    resultado = []
+    for (i, activo), mapa, atoken, deuda in zip(
+        por_id.items(), mapas, atokens, deudas, strict=True
+    ):
+        datos: dict[str, Any] = decodificar_mapa(int(mapa, 16))
+        token = tokens[activo]
+        if token["decimales"] != datos["decimals"]:
+            raise RuntimeError(f"Decimales distintos en Aave y en el token {activo}")
+        resultado.append(
+            Reserva(
+                asset=activo,
+                reserve_id=i,
+                symbol=token["simbolo"] or activo,
+                a_token=a_direccion(atoken),
+                debt_token=a_direccion(deuda),
+                **datos,
+            )
+        )
+    return resultado
+
+
+def leer_emodes(llamar: LlamarLote, bloque: int) -> list[EMode]:
+    por_id = leer_ids(llamar, bloque)
+    configs = aave.leer_pool(
+        llamar,
+        [_llamada("getEModeCategoryCollateralConfig(uint8)", c) for c in range(1, 256)],
+        bloque,
+    )
+    resultado = []
+    for categoria, config in enumerate(configs, 1):
+        ltv, umbral, bonus = (int(p, 16) for p in palabras(config))
+        if not umbral:  # la categoría no existe
+            continue
+        etiqueta, aislado, *mapas = aave.leer_pool(
+            llamar,
+            [
+                _llamada(f"{funcion}(uint8)", categoria)
+                for funcion in (
+                    "getEModeCategoryLabel",
+                    "getIsEModeCategoryIsolated",
+                    "getEModeCategoryCollateralBitmap",
+                    "getEModeCategoryBorrowableBitmap",
+                    "getEModeCategoryLtvzeroBitmap",
+                )
+            ],
+            bloque,
+        )
+        colateral, prestable, ltv_cero = (activos_del_mapa(int(m, 16), por_id) for m in mapas)
+        resultado.append(
+            EMode(
+                category=categoria,
+                label=decodificar_texto(etiqueta) or "",
+                ltv=ltv,
+                liquidation_threshold=umbral,
+                liquidation_bonus=bonus,
+                isolated=bool(int(aislado, 16)),
+                collateral=colateral,
+                borrowable=prestable,
+                ltvzero=ltv_cero,
+            )
+        )
+    return resultado
+
+
+def guardar(con: Conexion, filas: Sequence[Reserva] | Sequence[EMode], bloque: int, ts: int) -> int:
+    """Añade las filas que sean nuevas o hayan cambiado. Devuelve cuántas añade."""
+    if not filas:
+        return 0
+    tabla = "aave.reserves" if isinstance(filas[0], Reserva) else "aave.emodes"
+    columnas = [f.name for f in fields(filas[0])]
+    clave, lista = columnas[0], ", ".join(columnas)
+    ultimas = con.execute(
+        f"SELECT DISTINCT ON ({clave}) {lista} FROM {tabla} ORDER BY {clave}, block DESC".encode()
+    )
+    guardado = {fila[0]: list(fila) for fila in ultimas}
+    # Las tuplas se pasan a listas: PostgreSQL las guarda como arrays.
+    valores = [[list(v) if isinstance(v, tuple) else v for v in astuple(f)] for f in filas]
+    nuevas = [v for v in valores if guardado.get(v[0]) != v]
+    marcas = ", ".join(["%s"] * (len(columnas) + 2))
+    momento = datetime.fromtimestamp(ts, UTC)
+    with con.transaction(), con.cursor() as cur:
+        cur.executemany(
+            f"INSERT INTO {tabla} (block, ts, {lista}) VALUES ({marcas})".encode(),
+            [[bloque, momento, *v] for v in nuevas],
+        )
+    return len(nuevas)

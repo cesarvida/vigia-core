@@ -20,17 +20,9 @@ from pathlib import Path
 import hypersync
 
 from vigia import rpc
-from vigia.indexer import aave, masiva, morpho
+from vigia.indexer import aave, bloques, masiva, morpho
 
 ABIS = {"morpho": morpho.ABI, "aave": aave.ABI}
-
-
-def ultimo_definitivo(llamar: rpc.LlamarLote) -> int:
-    """Número del último bloque que la red considera definitivo."""
-    [respuesta] = llamar([("eth_getBlockByNumber", ["finalized", False])])
-    if not respuesta.get("result"):
-        sys.exit(f"El RPC no devolvió el bloque definitivo: {respuesta.get('error')}")
-    return int(respuesta["result"]["number"], 16)
 
 
 def variable(nombre: str) -> str:
@@ -51,7 +43,7 @@ async def main() -> None:
         )
     )
     llamar = rpc.cliente_rpc(f"https://base-mainnet.g.alchemy.com/v2/{variable('ALCHEMY_API_KEY')}")
-    hasta = min(await cliente.get_height(), ultimo_definitivo(llamar))
+    hasta = min(await cliente.get_height(), bloques.ultimo_definitivo(llamar)[0])
     if len(sys.argv) > 2:
         hasta = min(hasta, int(sys.argv[2]))
     # Los aTokens se leen después de fijar el último bloque: así no falta ninguno creado antes.

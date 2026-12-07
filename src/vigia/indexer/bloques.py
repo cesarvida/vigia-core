@@ -18,7 +18,7 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from vigia.rpc import cliente_rpc
+from vigia.rpc import LlamarLote, cliente_rpc
 
 LectorMarcas = Callable[[Sequence[int]], dict[int, int]]
 """Recibe números de bloque y devuelve {bloque: marca de tiempo Unix en segundos}."""
@@ -43,6 +43,15 @@ def lector_rpc(url: str, **opciones: Any) -> LectorMarcas:
         return marcas
 
     return leer
+
+
+def ultimo_definitivo(llamar: LlamarLote) -> tuple[int, int]:
+    """(número, marca de tiempo) del último bloque definitivo: el que ya no puede cambiar."""
+    [respuesta] = llamar([("eth_getBlockByNumber", ["finalized", False])])
+    bloque = respuesta.get("result")
+    if not bloque:
+        raise RuntimeError(f"El RPC no devolvió el bloque definitivo: {respuesta.get('error')}")
+    return int(bloque["number"], 16), int(bloque["timestamp"], 16)
 
 
 def _rejilla(desde: int, hasta: int, paso: int) -> list[int]:

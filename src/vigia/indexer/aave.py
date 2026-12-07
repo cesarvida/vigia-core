@@ -42,9 +42,10 @@ EVENTOS_ATOKEN = ("BalanceTransfer",)
 """Traspasos de aTokens entre usuarios: mueven colateral sin que el Pool diga cuánto."""
 
 
-def _leer(llamar: LlamarLote, llamadas: list[str]) -> list[str]:
-    """Resultados (hex) de varias llamadas de lectura al Pool."""
-    respuestas = llamar([("eth_call", [{"to": POOL, "data": d}, "latest"]) for d in llamadas])
+def leer_pool(llamar: LlamarLote, llamadas: list[str], bloque: int | None = None) -> list[str]:
+    """Resultados (hex) de varias llamadas de lectura al Pool, en ``bloque`` o en el último."""
+    momento = "latest" if bloque is None else hex(bloque)
+    respuestas = llamar([("eth_call", [{"to": POOL, "data": d}, momento]) for d in llamadas])
     resultados = []
     for r in respuestas:
         if r.get("error") or not r.get("result") or r["result"] == "0x":
@@ -55,7 +56,7 @@ def _leer(llamar: LlamarLote, llamadas: list[str]) -> list[str]:
 
 def reservas(llamar: LlamarLote) -> list[str]:
     """Direcciones de los activos de Aave V3 en Base, en el orden del Pool."""
-    [resultado] = _leer(llamar, [abi.selector("getReservesList()")])
+    [resultado] = leer_pool(llamar, [abi.selector("getReservesList()")])
     _, longitud, *direcciones = palabras(resultado)  # un array: [posición, longitud, elementos...]
     if len(direcciones) != int(longitud, 16):
         raise RuntimeError("Lista de reservas de Aave mal formada")
@@ -66,7 +67,7 @@ def atokens(llamar: LlamarLote) -> dict[str, str]:
     """Activo → dirección de su aToken."""
     activos = reservas(llamar)
     funcion = abi.selector("getReserveAToken(address)")
-    resultados = _leer(llamar, [funcion + a.removeprefix("0x").rjust(64, "0") for a in activos])
+    resultados = leer_pool(llamar, [funcion + a.removeprefix("0x").rjust(64, "0") for a in activos])
     return dict(zip(activos, map(a_direccion, resultados), strict=True))
 
 
