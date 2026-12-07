@@ -37,8 +37,8 @@ strict = true
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-# hypersync no publica sus tipos (ni py.typed ni stubs): se trata como Any.
-module = ["hypersync", "hypersync.*"]
+# hypersync y pyarrow no publican sus tipos (ni py.typed ni stubs): se tratan como Any.
+module = ["hypersync", "hypersync.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
