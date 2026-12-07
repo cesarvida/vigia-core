@@ -8,11 +8,19 @@ CREATE TABLE markets (
   oracle text, irm text, lltv numeric, lif numeric, created_block bigint,
   PRIMARY KEY (protocol, market_id));
 
+-- Hashes y direcciones en binario (bytea): ocupan la mitad que en texto hexadecimal.
 CREATE TABLE events_raw (
-  block bigint NOT NULL, ts timestamptz NOT NULL, tx_hash text NOT NULL, log_index int NOT NULL,
-  address text NOT NULL, topic0 text NOT NULL, topics text[], data bytea, finalized boolean DEFAULT false,
+  block bigint NOT NULL, ts timestamptz NOT NULL, log_index int NOT NULL,
+  finalized boolean NOT NULL DEFAULT false, tx_hash bytea NOT NULL, address bytea NOT NULL,
+  topic0 bytea NOT NULL, topic1 bytea, topic2 bytea, topic3 bytea, data bytea,
   PRIMARY KEY (tx_hash, log_index));
 CREATE INDEX ON events_raw (topic0, block);
+
+-- Archivos Parquet ya cargados en events_raw: permite reanudar la carga.
+CREATE TABLE ingest_files (
+  source text NOT NULL, file text NOT NULL, rows int NOT NULL, inserted int NOT NULL,
+  loaded_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source, file));
 
 CREATE TABLE liquidations (
   tx_hash text, log_index int, ts timestamptz NOT NULL, protocol text, market_id text,

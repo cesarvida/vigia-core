@@ -43,6 +43,14 @@ jobs:
             "SELECT count(*) FROM timescaledb_information.hypertables")
           echo "hipertablas: $n"
           test "$n" -eq 3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+      - name: Tests con base de datos (ninguno puede saltarse)
+        shell: bash
+        run: |
+          uv run --locked --env-file .env pytest -q tests/test_carga.py | tee resultado.txt
+          ! grep -q skipped resultado.txt
       - name: Logs si falla
         if: failure()
         run: docker compose logs db

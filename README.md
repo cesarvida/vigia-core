@@ -45,6 +45,7 @@ uv sync                       # entorno y dependencias
 cp .env.example .env          # y cambia la contraseña de la base de datos
 docker compose up -d --wait   # PostgreSQL 16 + TimescaleDB con el esquema inicial
 uv run pytest -q              # tests
+uv run --env-file .env pytest -q   # tests, incluidos los que usan la base de datos
 ```
 
 Calidad del código (también en CI y en pre-commit):
