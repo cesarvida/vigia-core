@@ -39,7 +39,11 @@ async def main() -> None:
     carpeta = Path(f"data/{protocolo}_eventos")
     cliente = hypersync.HypersyncClient(
         hypersync.ClientConfig(
-            url="https://base.hypersync.xyz", api_token=variable("ENVIO_API_TOKEN")
+            url="https://base.hypersync.xyz",
+            api_token=variable("ENVIO_API_TOKEN"),
+            # Con 30 s y 12 reintentos (por defecto), un rato de Internet lento corta la descarga.
+            http_req_timeout_millis=180_000,
+            max_num_retries=50,
         )
     )
     llamar = rpc.cliente_rpc(f"https://base-mainnet.g.alchemy.com/v2/{variable('ALCHEMY_API_KEY')}")
