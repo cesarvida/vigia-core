@@ -49,7 +49,7 @@ jobs:
       - name: Tests con base de datos (ninguno puede saltarse)
         shell: bash
         run: |
-          uv run --locked --env-file .env pytest -q tests/test_carga.py | tee resultado.txt
+          uv run --locked --env-file .env pytest -q | tee resultado.txt
           ! grep -q skipped resultado.txt
       - name: Logs si falla
         if: failure()

@@ -3,8 +3,8 @@
 Uso (desde la raíz de vigia-core, con la base de datos en marcha):
     uv run --env-file .env python scripts/cargar_morpho.py [máximo de archivos]
 
-Es reanudable: solo carga los archivos que falten. Al terminar compara el recuento de cada tipo
-de evento en la base de datos con el de los Parquet.
+Es reanudable: solo carga los archivos que falten. Al terminar completa la tabla de mercados y
+compara el recuento de cada tipo de evento en la base de datos con el de los Parquet.
 """
 
 import os
@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from vigia.indexer import carga, masiva, morpho
+from vigia.indexer import carga, masiva, mercados, morpho
 
 CARPETA = Path("data/morpho_eventos")
 FUENTE = "morpho"
@@ -39,6 +39,7 @@ def main() -> None:
                 f"filas {filas:>8,}  nuevas {insertadas:>8,}  {total / segundos:>8,.0f} filas/s",
                 flush=True,
             )
+        print(f"Mercados nuevos en la tabla markets: {mercados.actualizar(con):,}", flush=True)
         if not completa:
             return
 

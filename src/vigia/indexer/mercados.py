@@ -15,6 +15,7 @@ from typing import Any
 import polars as pl
 
 from vigia.indexer import morpho
+from vigia.indexer.carga import Conexion
 from vigia.indexer.eventos import LogCrudo, a_direccion, a_entero, palabras
 
 WAD = 10**18
@@ -67,3 +68,27 @@ def a_tabla(logs: Iterable[LogCrudo]) -> pl.DataFrame:
     if tabla["market_id"].n_unique() != tabla.height:
         raise ValueError("Hay mercados de Morpho creados dos veces: datos corruptos")
     return tabla
+
+
+def actualizar(con: Conexion) -> int:
+    """Añade a la tabla ``markets`` los mercados de Morpho que falten. Devuelve cuántos añade.
+
+    Los identificadores y direcciones se guardan como texto (0x...), igual que en el resto de las
+    tablas de producto. LLTV y LIF, como enteros en WAD.
+    """
+    filas = con.execute(
+        "SELECT id, loan_token, collateral_token, oracle, irm, lltv, block"
+        " FROM morpho.create_market ORDER BY block, log_index"
+    ).fetchall()
+    valores = [
+        (*("0x" + b.hex() for b in binarios), int(lltv), lif_wad(int(lltv)), bloque)
+        for *binarios, lltv, bloque in filas
+    ]
+    with con.transaction(), con.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO markets (protocol, market_id, loan_token, collateral_token, oracle, irm,"
+            " lltv, lif, created_block) VALUES ('morpho', %s, %s, %s, %s, %s, %s, %s, %s)"
+            " ON CONFLICT (protocol, market_id) DO NOTHING",
+            valores,
+        )
+        return cur.rowcount

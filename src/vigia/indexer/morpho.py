@@ -6,7 +6,7 @@ partir de ``EventsLib.sol`` de la etiqueta v1.0.0 del repositorio oficial (la ve
 
 from pathlib import Path
 
-from vigia.indexer import abi
+from vigia.indexer import abi, vistas
 from vigia.indexer.eventos import Evento
 
 DIRECCION = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb"
@@ -24,6 +24,15 @@ EVENTOS_POSICIONES = (
     "AccrueInterest",
 )
 """Los 9 eventos que necesita el indexador para reconstruir mercados y posiciones (plan, 8.2)."""
+
+ESTRUCTURAS = {"marketParams": ("loanToken", "collateralToken", "oracle", "irm", "lltv")}
+"""Campos del struct MarketParams (IMorpho.sol), en el orden en que van en ``data``."""
+
+
+def sql_vistas() -> str:
+    """SQL de las vistas ``morpho.*``, una por cada evento de ``EVENTOS_POSICIONES``."""
+    eventos = [ABI[n] for n in EVENTOS_POSICIONES]
+    return vistas.sql_vistas("morpho", DIRECCION, eventos, ESTRUCTURAS)
 
 
 def evento(nombre: str) -> Evento:
