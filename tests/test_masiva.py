@@ -33,6 +33,7 @@ class CadenaFalsa:
         if self.caer_tras and len(self.peticiones) >= self.caer_tras:
             raise ConnectionError("corte de red simulado")
         self.peticiones.append(q.from_block)
+        self.selecciones = q.logs
         siguiente = min(q.from_block + self.por_pagina, q.to_block)
         bloques = [b for b in range(q.from_block, siguiente) if b % 2 == 0]
         n = len(bloques)
@@ -61,7 +62,7 @@ class CadenaFalsa:
 def descargar(cadena: CadenaFalsa, carpeta: Path, hasta: int = 99, filas: int = 12) -> int:
     return asyncio.run(
         masiva.descargar_a_parquet(
-            cadena, DIRECCION, ["0x01"], 0, hasta, carpeta, filas_por_archivo=filas
+            cadena, {(DIRECCION,): ["0x01"]}, 0, hasta, carpeta, filas_por_archivo=filas
         )
     )
 
@@ -82,6 +83,14 @@ def test_descarga_completa_en_varios_archivos(tmp_path: Path) -> None:
 def test_incluye_el_ultimo_bloque(tmp_path: Path) -> None:
     descargar(CadenaFalsa(), tmp_path, hasta=100)
     assert leer(tmp_path)["bloque"].to_pylist()[-1] == 100
+
+
+def test_filtra_varios_contratos_con_distintos_eventos(tmp_path: Path) -> None:
+    cadena = CadenaFalsa()
+    filtro = {("0xaa",): ["0x01", "0x02"], ("0xbb", "0xcc"): ["0x03"]}
+    asyncio.run(masiva.descargar_a_parquet(cadena, filtro, 0, 9, tmp_path))
+    pedido = [(s.address, s.topics) for s in cadena.selecciones]
+    assert pedido == [(["0xaa"], [["0x01", "0x02"]]), (["0xbb", "0xcc"], [["0x03"]])]
 
 
 def test_se_reanuda_tras_un_corte_sin_repetir_ni_perder(tmp_path: Path) -> None:

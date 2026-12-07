@@ -1,6 +1,6 @@
-"""Descarga masiva y reanudable de eventos de un contrato a Parquet, con HyperSync.
+"""Descarga masiva y reanudable de eventos a Parquet, con HyperSync.
 
-Pensada para millones de eventos (todo el histórico de Morpho Blue):
+Pensada para millones de eventos (todo el histórico de Morpho Blue o de Aave V3):
 - Cada petición ``get_arrow`` trae una página (unos 12.000 eventos con ``max_num_logs=20.000``)
   en tablas Arrow, sin crear objetos de Python.
 - Las páginas se acumulan y se escriben en archivos de ``filas_por_archivo`` eventos.
@@ -13,7 +13,7 @@ Cada fila es un log tal como está en la cadena, más la hora de su bloque.
 """
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -51,6 +51,10 @@ _CAMPOS = hypersync.FieldSelection(
     ],
     block=[hypersync.BlockField.NUMBER, hypersync.BlockField.TIMESTAMP],
 )
+
+
+Filtro = Mapping[tuple[str, ...], Sequence[str]]
+"""Contratos → topic0 que interesan de ellos. Un evento entra si cumple alguna de las parejas."""
 
 
 class ClienteArrow(Protocol):
@@ -123,8 +127,7 @@ class Progreso:
 
 async def descargar_a_parquet(
     cliente: ClienteArrow,
-    direccion: str,
-    topics0: Sequence[str],
+    filtro: Filtro,
     desde: int,
     hasta: int,
     carpeta: Path,
@@ -132,7 +135,7 @@ async def descargar_a_parquet(
     filas_por_archivo: int = 250_000,
     al_avanzar: Callable[[int, int], None] | None = None,
 ) -> int:
-    """Descarga los logs de ``direccion`` con esos topic0 entre ``desde`` y ``hasta`` (incluidos).
+    """Descarga los logs que cumplen ``filtro`` entre ``desde`` y ``hasta`` (ambos incluidos).
 
     Devuelve el número total de filas guardadas en ``carpeta`` (contando descargas anteriores).
     ``al_avanzar(siguiente_bloque, filas)`` se llama después de cada página.
@@ -143,7 +146,10 @@ async def descargar_a_parquet(
     fin = hasta + 1  # to_block es exclusivo en HyperSync
     if fin <= progreso.siguiente:  # ya está descargado: el progreso nunca retrocede
         return progreso.filas
-    filtro = [hypersync.LogSelection(address=[direccion], topics=[list(topics0)])]
+    selecciones = [
+        hypersync.LogSelection(address=list(contratos), topics=[list(topics0)])
+        for contratos, topics0 in filtro.items()
+    ]
 
     buffer: list[pa.Table] = []
     en_memoria = 0
@@ -168,7 +174,7 @@ async def descargar_a_parquet(
         consulta = hypersync.Query(
             from_block=bloque,
             to_block=fin,
-            logs=filtro,
+            logs=selecciones,
             field_selection=_CAMPOS,
             max_num_logs=max_logs,
         )

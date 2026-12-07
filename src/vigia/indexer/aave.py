@@ -11,13 +11,71 @@ Aave emite eventos desde dos clases de contrato:
 - las **fichas** de cada activo: aToken (lo depositado) y variableDebtToken (lo que se debe).
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from vigia.indexer import abi
-from vigia.indexer.eventos import Evento
+from vigia.indexer.eventos import Evento, a_direccion, palabras
+from vigia.indexer.masiva import Filtro
+from vigia.rpc import LlamarLote
 
 POOL = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5"
 ABI = abi.cargar(Path(__file__).resolve().parent / "abis" / "aave_v3.json")
+
+EVENTOS_POOL = (
+    "Supply",
+    "Withdraw",
+    "Borrow",
+    "Repay",
+    "LiquidationCall",
+    "ReserveDataUpdated",
+    "ReserveUsedAsCollateralEnabled",
+    "ReserveUsedAsCollateralDisabled",
+    "UserEModeSet",
+    "DeficitCreated",
+    "DeficitCovered",
+    "MintedToTreasury",
+)
+"""Eventos del Pool que necesita el indexador para reconstruir posiciones."""
+
+EVENTOS_ATOKEN = ("BalanceTransfer",)
+"""Traspasos de aTokens entre usuarios: mueven colateral sin que el Pool diga cuánto."""
+
+
+def _leer(llamar: LlamarLote, llamadas: list[str]) -> list[str]:
+    """Resultados (hex) de varias llamadas de lectura al Pool."""
+    respuestas = llamar([("eth_call", [{"to": POOL, "data": d}, "latest"]) for d in llamadas])
+    resultados = []
+    for r in respuestas:
+        if r.get("error") or not r.get("result") or r["result"] == "0x":
+            raise RuntimeError(f"El Pool de Aave no respondió: {r.get('error')}")
+        resultados.append(str(r["result"]))
+    return resultados
+
+
+def reservas(llamar: LlamarLote) -> list[str]:
+    """Direcciones de los activos de Aave V3 en Base, en el orden del Pool."""
+    [resultado] = _leer(llamar, [abi.selector("getReservesList()")])
+    _, longitud, *direcciones = palabras(resultado)  # un array: [posición, longitud, elementos...]
+    if len(direcciones) != int(longitud, 16):
+        raise RuntimeError("Lista de reservas de Aave mal formada")
+    return [a_direccion(d) for d in direcciones]
+
+
+def atokens(llamar: LlamarLote) -> dict[str, str]:
+    """Activo → dirección de su aToken."""
+    activos = reservas(llamar)
+    funcion = abi.selector("getReserveAToken(address)")
+    resultados = _leer(llamar, [funcion + a.removeprefix("0x").rjust(64, "0") for a in activos])
+    return dict(zip(activos, map(a_direccion, resultados), strict=True))
+
+
+def filtro(direcciones_atokens: Iterable[str]) -> Filtro:
+    """Qué eventos descargar: los del Pool y los traspasos de todos los aTokens."""
+    return {
+        (POOL,): [ABI[n].topic0 for n in EVENTOS_POOL],
+        tuple(direcciones_atokens): [ABI[n].topic0 for n in EVENTOS_ATOKEN],
+    }
 
 
 def evento(nombre: str) -> Evento:

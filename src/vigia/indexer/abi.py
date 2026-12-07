@@ -44,6 +44,11 @@ class EventoAbi:
         return str(hypersync.signature_to_topic0(self.firma))
 
 
+def selector(firma: str) -> str:
+    """Los 4 primeros bytes del hash de la firma de una función: identifican a cuál se llama."""
+    return str(hypersync.signature_to_topic0(firma))[:10]
+
+
 def parsear_solidity(codigo: str, alias: dict[str, str]) -> list[EventoAbi]:
     """Extrae los eventos de un archivo Solidity.
 

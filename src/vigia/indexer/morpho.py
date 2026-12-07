@@ -8,6 +8,7 @@ from pathlib import Path
 
 from vigia.indexer import abi, vistas
 from vigia.indexer.eventos import Evento
+from vigia.indexer.masiva import Filtro
 
 DIRECCION = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb"
 ABI = abi.cargar(Path(__file__).resolve().parent / "abis" / "morpho_blue.json")
@@ -27,6 +28,11 @@ EVENTOS_POSICIONES = (
 
 ESTRUCTURAS = {"marketParams": ("loanToken", "collateralToken", "oracle", "irm", "lltv")}
 """Campos del struct MarketParams (IMorpho.sol), en el orden en que van en ``data``."""
+
+
+def filtro() -> Filtro:
+    """Qué eventos descargar."""
+    return {(DIRECCION,): [ABI[n].topic0 for n in EVENTOS_POSICIONES]}
 
 
 def sql_vistas() -> str:
