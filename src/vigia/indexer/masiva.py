@@ -141,6 +141,8 @@ async def descargar_a_parquet(
     progreso = Progreso(carpeta, desde)
     _limpiar_restos(carpeta, progreso.siguiente)
     fin = hasta + 1  # to_block es exclusivo en HyperSync
+    if fin <= progreso.siguiente:  # ya está descargado: el progreso nunca retrocede
+        return progreso.filas
     filtro = [hypersync.LogSelection(address=[direccion], topics=[list(topics0)])]
 
     buffer: list[pa.Table] = []

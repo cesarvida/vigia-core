@@ -120,6 +120,15 @@ def test_relanzar_una_descarga_terminada_no_hace_nada(tmp_path: Path) -> None:
     assert otra.peticiones == []
 
 
+def test_un_tope_anterior_a_lo_descargado_no_retrocede(tmp_path: Path) -> None:
+    """Relanzar con un ``hasta`` menor no debe mover el progreso hacia atrás ni duplicar después."""
+    descargar(CadenaFalsa(), tmp_path)
+    assert descargar(CadenaFalsa(), tmp_path, hasta=55) == 50
+    assert descargar(CadenaFalsa(por_pagina=7), tmp_path) == 50
+    tx = leer(tmp_path)["tx_hash"].to_pylist()
+    assert len(tx) == len(set(tx)) == 50
+
+
 def test_borra_restos_temporales(tmp_path: Path) -> None:
     (tmp_path / "eventos_x.parquet.tmp").write_bytes(b"a medias")
     descargar(CadenaFalsa(), tmp_path)
