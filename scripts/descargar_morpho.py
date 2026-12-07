@@ -6,7 +6,7 @@ Uso (desde la raíz de vigia-core):
 Es reanudable: si se interrumpe, al relanzarlo sigue donde iba. Relanzarlo días después solo
 descarga lo nuevo. Se detiene 3.000 bloques (≈ 10 min) antes del último, por si la cadena se
 reorganiza. Con el plan gratuito de HyperSync (15 peticiones por minuto), la primera vez tarda
-unas 2 horas.
+algo más de 3 horas (190 min para 25,8 millones de eventos y 0,94 GB, en diciembre de 2026).
 """
 
 import asyncio
