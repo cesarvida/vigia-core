@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from vigia.indexer import abi, liquidaciones, mercados, morpho
+from vigia.indexer import aave, abi, liquidaciones, mercados, morpho
 
 # topic0 vistos en logs reales de Morpho Blue en Base (descargados en T02).
 TOPIC0_REAL = {
@@ -56,10 +56,25 @@ def test_abi_oficial_de_morpho() -> None:
         assert morpho.ABI[nombre].topic0 == topic0  # el ABI oficial coincide con la cadena
 
 
+def test_abi_oficial_de_aave() -> None:
+    """Los topic0 coinciden con los vistos en logs reales de Aave V3 en Base."""
+    assert len(aave.ABI) == 18
+    reales = {
+        "LiquidationCall": "0xe413a321e8681d831f4dbccbca790d2952b56f977908e45be37335533e005286",
+        "Mint": "0x458f5fa412d0f69b08dd84872b0215675cc67bc1d5b6fd93300a1c3878b86196",
+        "Burn": "0x4cf25bc1d991c17529c25213d3cc0cda295eeaad5f13f361969b12ea48015f90",
+        "BalanceTransfer": "0x4beccb90f994c31aced7a23b5611020728a23d8ec5cddd1a3e9d97b96fda8666",
+    }
+    for nombre, topic0 in reales.items():
+        assert aave.ABI[nombre].topic0 == topic0
+
+
 def test_el_codigo_usa_las_firmas_del_abi() -> None:
     assert liquidaciones.MORPHO_LIQUIDATE.topic0 == TOPIC0_REAL["Liquidate"]
     assert mercados.CREATE_MARKET.topic0 == TOPIC0_REAL["CreateMarket"]
     assert liquidaciones.MORPHO_LIQUIDATE.direccion == morpho.DIRECCION
+    assert liquidaciones.AAVE_LIQUIDATION_CALL.topic0 == aave.ABI["LiquidationCall"].topic0
+    assert liquidaciones.AAVE_LIQUIDATION_CALL.direccion == aave.POOL
 
 
 def test_guardar_y_cargar(tmp_path: Path) -> None:

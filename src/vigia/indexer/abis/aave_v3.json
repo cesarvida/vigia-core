@@ -1,0 +1,501 @@
+{
+  "procedencia": {
+    "repositorio": "https://github.com/aave-dao/aave-v3-origin",
+    "etiqueta": "v3.7.0",
+    "commit": "cff15de6d1271b0c800fc001f4aea4c263e8a597",
+    "archivo": "src/contracts/interfaces/IPool.sol, src/contracts/interfaces/IScaledBalanceToken.sol, src/contracts/interfaces/IAToken.sol"
+  },
+  "eventos": [
+    {
+      "nombre": "Supply",
+      "firma": "Supply(address,address,address,uint256,uint16)",
+      "topic0": "0x2b627736bca15cd5381dcf80b0bf11fd197d01a037c52b927a881a10fb73ba61",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": false
+        },
+        {
+          "nombre": "onBehalfOf",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "amount",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "referralCode",
+          "tipo": "uint16",
+          "indexed": true
+        }
+      ]
+    },
+    {
+      "nombre": "Withdraw",
+      "firma": "Withdraw(address,address,address,uint256)",
+      "topic0": "0x3115d1449a7b732c986cba18244e897a450f61e1bb8d589cd2e69e6c8924f9f7",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "to",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "amount",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "Borrow",
+      "firma": "Borrow(address,address,address,uint256,uint8,uint256,uint16)",
+      "topic0": "0xb3d084820fb1a9decffb176436bd02558d15fac9b0ddfed8c465bc7359d7dce0",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": false
+        },
+        {
+          "nombre": "onBehalfOf",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "amount",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "interestRateMode",
+          "tipo": "uint8",
+          "indexed": false
+        },
+        {
+          "nombre": "borrowRate",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "referralCode",
+          "tipo": "uint16",
+          "indexed": true
+        }
+      ]
+    },
+    {
+      "nombre": "Repay",
+      "firma": "Repay(address,address,address,uint256,bool)",
+      "topic0": "0xa534c8dbe71f871f9f3530e97a74601fea17b426cae02e1c5aee42c96c784051",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "repayer",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "amount",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "useATokens",
+          "tipo": "bool",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "UserEModeSet",
+      "firma": "UserEModeSet(address,uint8)",
+      "topic0": "0xd728da875fc88944cbf17638bcbe4af0eedaef63becd1d1c57cc097eb4608d84",
+      "parametros": [
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "categoryId",
+          "tipo": "uint8",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "ReserveUsedAsCollateralEnabled",
+      "firma": "ReserveUsedAsCollateralEnabled(address,address)",
+      "topic0": "0x00058a56ea94653cdf4f152d227ace22d4c00ad99e2a43f58cb7d9e3feb295f2",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        }
+      ]
+    },
+    {
+      "nombre": "ReserveUsedAsCollateralDisabled",
+      "firma": "ReserveUsedAsCollateralDisabled(address,address)",
+      "topic0": "0x44c58d81365b66dd4b1a7f36c25aa97b8c71c361ee4937adc1a00000227db5dd",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        }
+      ]
+    },
+    {
+      "nombre": "FlashLoan",
+      "firma": "FlashLoan(address,address,address,uint256,uint8,uint256,uint16)",
+      "topic0": "0xefefaba5e921573100900a3ad9cf29f222d995fb3b6045797eaea7521bd8d6f0",
+      "parametros": [
+        {
+          "nombre": "target",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "initiator",
+          "tipo": "address",
+          "indexed": false
+        },
+        {
+          "nombre": "asset",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "amount",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "interestRateMode",
+          "tipo": "uint8",
+          "indexed": false
+        },
+        {
+          "nombre": "premium",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "referralCode",
+          "tipo": "uint16",
+          "indexed": true
+        }
+      ]
+    },
+    {
+      "nombre": "LiquidationCall",
+      "firma": "LiquidationCall(address,address,address,uint256,uint256,address,bool)",
+      "topic0": "0xe413a321e8681d831f4dbccbca790d2952b56f977908e45be37335533e005286",
+      "parametros": [
+        {
+          "nombre": "collateralAsset",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "debtAsset",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "debtToCover",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "liquidatedCollateralAmount",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "liquidator",
+          "tipo": "address",
+          "indexed": false
+        },
+        {
+          "nombre": "receiveAToken",
+          "tipo": "bool",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "ReserveDataUpdated",
+      "firma": "ReserveDataUpdated(address,uint256,uint256,uint256,uint256,uint256)",
+      "topic0": "0x804c9b842b2748a22bb64b345453a3de7ca54a6ca45ce00d415894979e22897a",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "liquidityRate",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "stableBorrowRate",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "variableBorrowRate",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "liquidityIndex",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "variableBorrowIndex",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "DeficitCovered",
+      "firma": "DeficitCovered(address,address,uint256)",
+      "topic0": "0x84b203e49f1a4b553088061534231969a68ad1c81be192205e96d23a206cb26a",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "caller",
+          "tipo": "address",
+          "indexed": false
+        },
+        {
+          "nombre": "amountCovered",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "MintedToTreasury",
+      "firma": "MintedToTreasury(address,uint256)",
+      "topic0": "0xbfa21aa5d5f9a1f0120a95e7c0749f389863cbdbfff531aa7339077a5bc919de",
+      "parametros": [
+        {
+          "nombre": "reserve",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "amountMinted",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "DeficitCreated",
+      "firma": "DeficitCreated(address,address,uint256)",
+      "topic0": "0x2bccfb3fad376d59d7accf970515eb77b2f27b082c90ed0fb15583dd5a942699",
+      "parametros": [
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "debtAsset",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "amountCreated",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "PositionManagerApproved",
+      "firma": "PositionManagerApproved(address,address)",
+      "topic0": "0x540e692f36c2fa13e7583c4deeffd91ce6bc04f91e7d84f295d9d858372875fc",
+      "parametros": [
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "positionManager",
+          "tipo": "address",
+          "indexed": true
+        }
+      ]
+    },
+    {
+      "nombre": "PositionManagerRevoked",
+      "firma": "PositionManagerRevoked(address,address)",
+      "topic0": "0x08c92c3870d10c79e9673fecea8f4ff261f8e6b661067d9ca63fd777882bff15",
+      "parametros": [
+        {
+          "nombre": "user",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "positionManager",
+          "tipo": "address",
+          "indexed": true
+        }
+      ]
+    },
+    {
+      "nombre": "Mint",
+      "firma": "Mint(address,address,uint256,uint256,uint256)",
+      "topic0": "0x458f5fa412d0f69b08dd84872b0215675cc67bc1d5b6fd93300a1c3878b86196",
+      "parametros": [
+        {
+          "nombre": "caller",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "onBehalfOf",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "value",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "balanceIncrease",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "index",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "Burn",
+      "firma": "Burn(address,address,uint256,uint256,uint256)",
+      "topic0": "0x4cf25bc1d991c17529c25213d3cc0cda295eeaad5f13f361969b12ea48015f90",
+      "parametros": [
+        {
+          "nombre": "from",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "target",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "value",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "balanceIncrease",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "index",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    },
+    {
+      "nombre": "BalanceTransfer",
+      "firma": "BalanceTransfer(address,address,uint256,uint256)",
+      "topic0": "0x4beccb90f994c31aced7a23b5611020728a23d8ec5cddd1a3e9d97b96fda8666",
+      "parametros": [
+        {
+          "nombre": "from",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "to",
+          "tipo": "address",
+          "indexed": true
+        },
+        {
+          "nombre": "value",
+          "tipo": "uint256",
+          "indexed": false
+        },
+        {
+          "nombre": "index",
+          "tipo": "uint256",
+          "indexed": false
+        }
+      ]
+    }
+  ]
+}

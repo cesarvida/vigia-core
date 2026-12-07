@@ -8,21 +8,11 @@ from typing import Any
 
 import polars as pl
 
-from vigia.indexer import morpho
+from vigia.indexer import aave, morpho
 from vigia.indexer.eventos import Evento, LogCrudo, a_direccion, a_entero, palabras
 
 MORPHO_LIQUIDATE = morpho.evento("Liquidate")
-
-# Aave: firma escrita a mano hasta T04, que incorpora el ABI oficial de Aave V3.
-AAVE_LIQUIDATION_CALL = Evento(
-    protocolo="aave",
-    direccion="0xA238Dd80C259a72e81d7e4664a9801593F98d1c5",
-    firma=(
-        "LiquidationCall(address indexed collateralAsset, address indexed debtAsset, "
-        "address indexed user, uint256 debtToCover, uint256 liquidatedCollateralAmount, "
-        "address liquidator, bool receiveAToken)"
-    ),
-)
+AAVE_LIQUIDATION_CALL = aave.evento("LiquidationCall")
 
 
 def decodificar_morpho(log: LogCrudo) -> dict[str, Any]:
