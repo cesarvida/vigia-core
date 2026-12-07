@@ -12,20 +12,28 @@ from typing import Any
 import psycopg
 import pytest
 
-from vigia.indexer import carga, mercados, morpho, vistas
+from vigia.indexer import aave, carga, mercados, morpho, vistas
 from vigia.indexer.abi import EventoAbi, Parametro
 
 URL = os.environ.get("DATABASE_URL", "")
 con_bd = pytest.mark.skipif(not URL, reason="sin DATABASE_URL: no hay base de datos")
 
 MAX_UINT = 2**256 - 1
-ARCHIVO_SQL = Path(__file__).resolve().parents[1] / "db/init/002_vistas_morpho.sql"
+INIT = Path(__file__).resolve().parents[1] / "db/init"
 
 
 def test_nombre_sql() -> None:
     assert vistas.nombre_sql("onBehalf") == "on_behalf"
     assert vistas.nombre_sql("CreateMarket") == "create_market"
     assert vistas.nombre_sql("id") == "id"
+
+
+def test_ninguna_columna_usa_una_palabra_reservada() -> None:
+    """``SELECT user`` devolvería el usuario de PostgreSQL, sin error: un fallo silencioso."""
+    for nombre in (*aave.EVENTOS_POOL, *aave.EVENTOS_ATOKEN):
+        columnas = {c for c, _ in vistas.columnas(aave.ABI[nombre], {})}
+        assert not columnas & vistas.RESERVADAS
+    assert "user_address" in dict(vistas.columnas(aave.ABI["Supply"], {}))
 
 
 def test_borrow_mezcla_topics_y_data() -> None:
@@ -49,7 +57,9 @@ def test_tipo_no_soportado_da_error() -> None:
 
 
 def test_el_sql_guardado_coincide_con_el_abi() -> None:
-    assert ARCHIVO_SQL.read_text(encoding="utf-8") == morpho.sql_vistas()
+    leer = {n: (INIT / n).read_text(encoding="utf-8") for n in os.listdir(INIT)}
+    assert leer["002_vistas_morpho.sql"] == morpho.sql_vistas()
+    assert leer["004_vistas_aave.sql"] == aave.sql_vistas()
 
 
 @pytest.fixture
@@ -100,26 +110,51 @@ def valores_de_prueba(evento: EventoAbi) -> dict[str, Any]:
                 "address": bytes([i]) * 20,
                 "bytes32": bytes([i]) * 32,
                 "uint256": MAX_UINT - i,
+                "uint16": 65_535 - i,
+                "uint8": 255 - i,
+                "bool": True,
             }[tipo]
     return valores
 
 
+def leer_vista(con: carga.Conexion, vista: str) -> dict[str, Any]:
+    """La fila de la vista que corresponde al evento inventado."""
+    cur = con.execute(f"SELECT * FROM {vista} WHERE tx_hash = %s".encode(), (b"\xee" * 32,))
+    assert cur.description is not None
+    fila = cur.fetchone()
+    assert fila is not None
+    return dict(zip([c.name for c in cur.description], fila, strict=True))
+
+
 @con_bd
 @pytest.mark.parametrize("nombre", morpho.EVENTOS_POSICIONES)
-def test_ida_y_vuelta(con: carga.Conexion, nombre: str) -> None:
+def test_ida_y_vuelta_morpho(con: carga.Conexion, nombre: str) -> None:
     """Lo que se codifica como el contrato sale igual por la vista, en los 9 eventos."""
     evento = morpho.ABI[nombre]
     valores = valores_de_prueba(evento)
     insertar(con, evento, valores)
-    cur = con.execute(
-        f"SELECT * FROM morpho.{vistas.nombre_sql(nombre)} WHERE tx_hash = %s".encode(),
-        (b"\xee" * 32,),
-    )
-    assert cur.description is not None
-    fila = cur.fetchone()
-    assert fila is not None
-    leido = dict(zip([c.name for c in cur.description], fila, strict=True))
+    leido = leer_vista(con, f"morpho.{vistas.nombre_sql(nombre)}")
     assert {k: leido[vistas.nombre_sql(k)] for k in valores} == valores
+
+
+@con_bd
+@pytest.mark.parametrize("nombre", [*aave.EVENTOS_POOL, *aave.EVENTOS_ATOKEN])
+def test_ida_y_vuelta_aave(con: carga.Conexion, nombre: str) -> None:
+    evento = aave.ABI[nombre]
+    valores = valores_de_prueba(evento)
+    emisor = bytes.fromhex(aave.POOL[2:])
+    if nombre in aave.EVENTOS_ATOKEN:  # lo emite un aToken que está en aave.reserves
+        emisor = b"\xa7" * 20
+        con.execute(
+            "INSERT INTO aave.reserves VALUES ('0x00', 1, now(), 0, 'X', %s, '', 18, 0, 0, 0, 0, 0,"
+            " 0, 0, true, false, false, true, true)",
+            ("0x" + emisor.hex(),),
+        )
+    insertar(con, evento, valores, direccion=emisor)
+    leido = leer_vista(con, f"aave.{vistas.nombre_sql(nombre)}")
+    assert {k: leido[vistas.nombre_sql(k)] for k in valores} == valores
+    if nombre in aave.EVENTOS_ATOKEN:
+        assert leido["a_token"] == emisor
 
 
 @con_bd

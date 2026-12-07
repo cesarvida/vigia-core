@@ -1,7 +1,7 @@
 """Vistas SQL que decodifican ``events_raw``, generadas a partir del ABI oficial.
 
 Una vista es una consulta guardada con nombre: no ocupa disco y siempre está al día. Cada tipo de
-evento tiene la suya (``morpho.borrow``, ``morpho.repay``...) y traduce al consultarla los bytes de
+evento tiene la suya (``morpho.borrow``, ``aave.repay``...) y traduce al consultarla los bytes de
 ``topics`` y ``data`` a columnas con nombre. Así no se duplican millones de filas y los eventos
 nuevos aparecen decodificados en cuanto entran en ``events_raw``.
 
@@ -35,9 +35,21 @@ Estructuras = Mapping[str, Sequence[str]]
 """Nombre del parámetro de tipo struct → nombres de sus campos (el ABI solo guarda los tipos)."""
 
 
+RESERVADAS = {"user", "from", "to"}
+"""Nombres de parámetros que en SQL significan otra cosa. El peor es ``user``: ``SELECT user`` no da
+error, devuelve el usuario de la base de datos en lugar de la columna."""
+
+
 def nombre_sql(nombre: str) -> str:
-    """onBehalf → on_behalf; CreateMarket → create_market."""
+    """onBehalf → on_behalf; CreateMarket → create_market; user → user_address."""
+    if nombre in RESERVADAS:
+        return f"{nombre}_address"
     return re.sub(r"(?<!^)(?=[A-Z])", "_", nombre).lower()
+
+
+def un_contrato(direccion: str) -> str:
+    """Condición SQL: eventos de ese contrato."""
+    return f"= '\\x{direccion.removeprefix('0x').lower()}'"
 
 
 def _expresion(tipo: str, origen: str, palabra: int) -> str:
@@ -72,27 +84,38 @@ def columnas(evento: EventoAbi, estructuras: Estructuras) -> list[tuple[str, str
     return resultado
 
 
-def sql_vista(esquema: str, direccion: str, evento: EventoAbi, estructuras: Estructuras) -> str:
+def sql_vista(
+    esquema: str,
+    contratos: str,
+    evento: EventoAbi,
+    estructuras: Estructuras,
+    columna_contrato: str | None = None,
+) -> str:
+    """Vista de un evento. ``contratos`` es la condición SQL sobre la dirección que lo emite.
+
+    Con ``columna_contrato``, la vista incluye esa dirección con ese nombre (para cuando el mismo
+    evento lo emiten varios contratos).
+    """
     lineas = ["block", "ts", "tx_hash", "log_index", "finalized"]
     lineas += [f"{sql} AS {nombre}" for nombre, sql in columnas(evento, estructuras)]
+    if columna_contrato:
+        lineas.append(f"address AS {columna_contrato}")
     cuerpo = ",\n  ".join(lineas)
     return (
         f"-- {evento.firma}\n"
         f"CREATE OR REPLACE VIEW {esquema}.{nombre_sql(evento.nombre)} AS SELECT\n  {cuerpo}\n"
         f"FROM events_raw\n"
         f"WHERE topic0 = '\\x{evento.topic0.removeprefix('0x').lower()}'\n"
-        f"  AND address = '\\x{direccion.removeprefix('0x').lower()}';\n"
+        f"  AND address {contratos};\n"
     )
 
 
-def sql_vistas(
-    esquema: str, direccion: str, eventos: Iterable[EventoAbi], estructuras: Estructuras
-) -> str:
-    """Archivo SQL completo. Se puede aplicar todas las veces que haga falta."""
+def sql_archivo(esquema: str, vistas: Iterable[str]) -> str:
+    """Archivo SQL con todas las vistas de un protocolo. Se puede aplicar varias veces."""
     partes = [
         "-- Generado por scripts/generar_vistas.py a partir del ABI oficial. No editar a mano.\n",
         FUNCIONES,
         f"CREATE SCHEMA IF NOT EXISTS {esquema};\n",
-        *(sql_vista(esquema, direccion, e, estructuras) for e in eventos),
+        *vistas,
     ]
     return "\n".join(partes)

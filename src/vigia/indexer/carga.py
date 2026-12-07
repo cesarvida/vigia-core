@@ -9,6 +9,7 @@ Los datos y la anotación se confirman a la vez. Si el proceso se corta, Postgre
 archivo a medias y al relanzar se repite entero: ni se pierde ni se duplica.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -93,9 +94,10 @@ def cargar_archivo(con: Conexion, fuente: str, ruta: Path) -> tuple[int, int]:
     return tabla.num_rows, insertadas
 
 
-def contar_por_topic0(con: Conexion, direccion: bytes) -> dict[bytes, int]:
-    """Número de eventos de un contrato en ``events_raw``, por topic0."""
+def contar_por_topic0(con: Conexion, direcciones: Sequence[bytes]) -> dict[bytes, int]:
+    """Número de eventos de unos contratos en ``events_raw``, por topic0."""
     filas = con.execute(
-        "SELECT topic0, count(*) FROM events_raw WHERE address = %s GROUP BY topic0", (direccion,)
+        "SELECT topic0, count(*) FROM events_raw WHERE address = ANY(%s) GROUP BY topic0",
+        (list(direcciones),),
     )
     return {bytes(topic0): n for topic0, n in filas}

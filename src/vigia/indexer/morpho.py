@@ -37,8 +37,11 @@ def filtro() -> Filtro:
 
 def sql_vistas() -> str:
     """SQL de las vistas ``morpho.*``, una por cada evento de ``EVENTOS_POSICIONES``."""
-    eventos = [ABI[n] for n in EVENTOS_POSICIONES]
-    return vistas.sql_vistas("morpho", DIRECCION, eventos, ESTRUCTURAS)
+    contrato = vistas.un_contrato(DIRECCION)
+    return vistas.sql_archivo(
+        "morpho",
+        [vistas.sql_vista("morpho", contrato, ABI[n], ESTRUCTURAS) for n in EVENTOS_POSICIONES],
+    )
 
 
 def evento(nombre: str) -> Evento:

@@ -72,11 +72,11 @@ async def main() -> None:
     total = await masiva.descargar_a_parquet(cliente, filtro, 0, hasta, carpeta, al_avanzar=avanzar)
 
     print(f"\nTerminado: {total:,} eventos en {(time.monotonic() - inicio) / 60:.1f} min")
-    archivos = list(carpeta.glob("*.parquet"))
+    archivos = list(carpeta.glob("eventos_*.parquet"))
     tamano = sum(f.stat().st_size for f in archivos) / 1e9
     print(f"Disco: {tamano:.2f} GB en {len(archivos)} archivos")
     nombres = {bytes.fromhex(e.topic0[2:]): e.nombre for e in ABIS[protocolo].values()}
-    for topic0, n in sorted(masiva.contar_por_topic0(carpeta).items(), key=lambda kv: -kv[1]):
+    for topic0, n in sorted(masiva.contar_por_topic0(archivos).items(), key=lambda kv: -kv[1]):
         print(f"  {nombres.get(topic0, topic0.hex()):<32} {n:>12,}")
 
 

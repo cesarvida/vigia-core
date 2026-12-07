@@ -13,7 +13,7 @@ Cada fila es un log tal como está en la cadena, más la hora de su bloque.
 """
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -194,10 +194,10 @@ async def descargar_a_parquet(
     return progreso.filas
 
 
-def contar_por_topic0(carpeta: Path) -> dict[bytes, int]:
-    """Número de eventos por topic0 en todos los archivos descargados."""
+def contar_por_topic0(archivos: Iterable[Path]) -> dict[bytes, int]:
+    """Número de eventos por topic0 en esos archivos."""
     cuenta: dict[bytes, int] = {}
-    for ruta in sorted(carpeta.glob("eventos_*.parquet")):
+    for ruta in archivos:
         vc = pc.value_counts(pq.read_table(ruta, columns=["topic0"])["topic0"])
         for fila in vc.to_pylist():
             cuenta[fila["values"]] = cuenta.get(fila["values"], 0) + fila["counts"]
