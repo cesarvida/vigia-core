@@ -6,6 +6,8 @@ services:
     image: timescale/timescaledb:latest-pg16
     container_name: vigia-db
     restart: unless-stopped
+    # Memoria compartida para consultas en paralelo: con los 64 MB de Docker, las grandes fallan.
+    shm_size: 1gb
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?define POSTGRES_USER en .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env}
