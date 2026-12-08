@@ -7,7 +7,7 @@
 
 Este repositorio es el núcleo abierto: el indexador de eventos y el motor de riesgo determinista. Empieza por **Morpho Blue** y **Aave V3** en la red **Base**.
 
-> Estado: en construcción (fase 0, cimientos). Todavía no hay nada que usar en producción.
+> Estado: en construcción (fase 1, datos on-chain). El indexador ya descarga, guarda y traduce el histórico de Morpho Blue y Aave V3 en Base. Todavía no hay nada que usar en producción.
 
 ## Alcance
 
