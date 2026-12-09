@@ -11,6 +11,10 @@ Sumar los 19 millones de movimientos tarda unos minutos, así que los saldos ya 
 la tabla ``aave.position_state``. Solo incluye bloques definitivos; los eventos posteriores se suman
 al consultar.
 
+Para el factor de salud hace falta además saber qué depósitos cuentan como garantía y en qué
+categoría e-Mode está cada usuario (``db/views/05_aave_garantias.sql``). No se suman: vale el último
+cambio. Se guardan en ``aave.collateral_state`` y ``aave.emode_state``, hasta el mismo bloque.
+
 Los redondeos son los de ``WadRayMath.sol``: a la mitad hasta la v3.4 y, desde la v3.5, a favor de
 Aave. Todo son enteros en unidades mínimas.
 """
@@ -43,24 +47,33 @@ SALDO = abi.selector("scaledBalanceOf(address)")
 DESTINO = abi.selector("RESERVE_TREASURY_ADDRESS()")
 INDICE_LIQUIDEZ = abi.selector("getReserveNormalizedIncome(address)")
 INDICE_DEUDA = abi.selector("getReserveNormalizedVariableDebt(address)")
+CONFIGURACION = abi.selector("getUserConfiguration(address)")
+EMODE = abi.selector("getUserEMode(address)")
 
 
 @dataclass(frozen=True)
 class Posicion:
-    """Lo que tiene un usuario en un activo, escalado."""
+    """Lo que tiene un usuario en un activo, escalado.
+
+    ``garantia``: si lo depositado cuenta como garantía. ``emode``: la categoría e-Mode del usuario
+    (0 si no tiene).
+    """
 
     activo: bytes
     direccion: bytes
     depositado: int
     deuda: int
+    garantia: bool
+    emode: int
 
 
 @dataclass(frozen=True)
 class Fichas:
-    """Los dos tokens de un activo: el aToken (lo depositado) y el de deuda."""
+    """El aToken (lo depositado) y el token de deuda de un activo, y su número en el Pool."""
 
     a_token: str
     deuda: str
+    numero: int
 
 
 def a_importe(escalado: int, indice: int, bloque: int, arriba: bool) -> int:
@@ -76,15 +89,27 @@ def a_importe(escalado: int, indice: int, bloque: int, arriba: bool) -> int:
 
 
 _POSICIONES = """
-SELECT reserve, address, sum(scaled_balance), sum(scaled_debt)
-FROM (
-  SELECT reserve, address, scaled_balance, scaled_debt FROM aave.position_state
-  WHERE chain_id = %(red)s AND %(desde)s >= 0
-  UNION ALL
-  SELECT reserve, address, scaled_balance, scaled_debt
-  FROM aave.position_changes(%(desde)s, %(hasta)s)) AS m
-GROUP BY reserve, address
-HAVING sum(scaled_balance) <> 0 OR sum(scaled_debt) <> 0
+WITH saldos AS (
+  SELECT reserve, address, sum(scaled_balance) AS depositado, sum(scaled_debt) AS deuda
+  FROM (
+    SELECT reserve, address, scaled_balance, scaled_debt FROM aave.position_state
+    WHERE chain_id = %(red)s AND %(desde)s >= 0
+    UNION ALL
+    SELECT reserve, address, scaled_balance, scaled_debt
+    FROM aave.position_changes(%(desde)s, %(hasta)s)) AS m
+  GROUP BY reserve, address
+  HAVING sum(scaled_balance) <> 0 OR sum(scaled_debt) <> 0)
+-- Garantía y e-Mode: el último cambio del tramo y, si no hay, lo que diga la tabla de estado.
+SELECT s.reserve, s.address, s.depositado, s.deuda,
+       coalesce(gc.enabled, g.address IS NOT NULL), coalesce(ec.category, e.category, 0)
+FROM saldos AS s
+LEFT JOIN aave.collateral_state AS g
+  ON g.chain_id = %(red)s AND %(desde)s >= 0 AND g.reserve = s.reserve AND g.address = s.address
+LEFT JOIN aave.collateral_changes(%(desde)s, %(hasta)s) AS gc
+  ON gc.reserve = s.reserve AND gc.address = s.address
+LEFT JOIN aave.emode_state AS e
+  ON e.chain_id = %(red)s AND %(desde)s >= 0 AND e.address = s.address
+LEFT JOIN aave.emode_changes(%(desde)s, %(hasta)s) AS ec ON ec.address = s.address
 """
 
 _SUMAR = """
@@ -96,6 +121,33 @@ ON CONFLICT (chain_id, reserve, address) DO UPDATE SET
   scaled_balance = s.scaled_balance + EXCLUDED.scaled_balance,
   scaled_debt = s.scaled_debt + EXCLUDED.scaled_debt
 """
+
+# Las dos partes ven la tabla como estaba antes: no se pisan porque cada par sale una sola vez.
+_GARANTIAS = """
+WITH cambios AS (SELECT * FROM aave.collateral_changes(%(desde)s, %(hasta)s)),
+quitadas AS (
+  DELETE FROM aave.collateral_state AS s USING cambios AS c
+  WHERE s.chain_id = %(red)s AND s.reserve = c.reserve AND s.address = c.address AND NOT c.enabled)
+INSERT INTO aave.collateral_state (chain_id, reserve, address)
+SELECT %(red)s, reserve, address FROM cambios WHERE enabled
+ON CONFLICT DO NOTHING
+"""
+
+_EMODES = """
+WITH cambios AS (SELECT * FROM aave.emode_changes(%(desde)s, %(hasta)s)),
+sin_emode AS (
+  DELETE FROM aave.emode_state AS s USING cambios AS c
+  WHERE s.chain_id = %(red)s AND s.address = c.address AND c.category = 0)
+INSERT INTO aave.emode_state AS s (chain_id, address, category)
+SELECT %(red)s, address, category FROM cambios WHERE category <> 0
+ON CONFLICT (chain_id, address) DO UPDATE SET category = EXCLUDED.category
+"""
+
+_VACIAR = (
+    "DELETE FROM aave.position_state WHERE chain_id = %s",
+    "DELETE FROM aave.collateral_state WHERE chain_id = %s",
+    "DELETE FROM aave.emode_state WHERE chain_id = %s",
+)
 
 
 _ATOKENS_DESCONOCIDOS = """
@@ -131,7 +183,7 @@ def _tramo(con: Conexion, hasta: int) -> dict[str, int]:
 
 
 def avanzar(con: Conexion, hasta: int) -> None:
-    """Pone la tabla de estado al día hasta ``hasta``, que tiene que ser un bloque definitivo."""
+    """Pone las tablas de estado al día hasta ``hasta``, que tiene que ser un bloque definitivo."""
     with con.transaction():
         # Si otro programa está haciendo lo mismo, espera a que acabe. Leer sí se puede.
         con.execute("LOCK TABLE aave.position_state IN SHARE ROW EXCLUSIVE MODE")
@@ -143,6 +195,8 @@ def avanzar(con: Conexion, hasta: int) -> None:
             reiniciar(con)  # por si quedara algo de otra vez
         con.execute(_SUMAR, tramo)
         con.execute("DELETE FROM aave.position_state WHERE scaled_balance = 0 AND scaled_debt = 0")
+        con.execute(_GARANTIAS, tramo)
+        con.execute(_EMODES, tramo)
         negativa = con.execute(
             "SELECT 1 FROM aave.position_state WHERE scaled_balance < 0 OR scaled_debt < 0 LIMIT 1"
         ).fetchone()
@@ -152,9 +206,10 @@ def avanzar(con: Conexion, hasta: int) -> None:
 
 
 def reiniciar(con: Conexion) -> None:
-    """Vacía la tabla de estado, para calcularla desde el principio."""
+    """Vacía las tablas de estado, para calcularlas desde el principio."""
     with con.transaction():
-        con.execute("DELETE FROM aave.position_state WHERE chain_id = %s", (BASE,))
+        for consulta in _VACIAR:
+            con.execute(consulta, (BASE,))
         progreso.borrar(con, ESTADO)
 
 
@@ -164,20 +219,20 @@ def posiciones(con: Conexion, bloque: int) -> list[Posicion]:
         tramo = _tramo(con, bloque)
         _comprobar_atokens(con, tramo)
         filas = con.execute(_POSICIONES, tramo).fetchall()
-    lista = [Posicion(bytes(a), bytes(d), int(s), int(p)) for a, d, s, p in filas]
+    lista = [Posicion(bytes(a), bytes(d), int(s), int(p), g, e) for a, d, s, p, g, e in filas]
     if any(p.depositado < 0 or p.deuda < 0 for p in lista):
         raise ValueError("Hay posiciones con saldo negativo: faltan eventos")
     return lista
 
 
 def fichas(con: Conexion) -> dict[bytes, Fichas]:
-    """Activo → sus tokens, según la última lectura de las reglas de Aave."""
+    """Activo → sus tokens y su número, según la última lectura de las reglas de Aave."""
     filas = con.execute(
-        "SELECT DISTINCT ON (asset) asset, a_token, debt_token FROM aave.reserves"
+        "SELECT DISTINCT ON (asset) asset, a_token, debt_token, reserve_id FROM aave.reserves"
         " WHERE chain_id = %s ORDER BY asset, block DESC",
         (BASE,),
     )
-    return {bytes.fromhex(a.removeprefix("0x")): Fichas(t, d) for a, t, d in filas}
+    return {bytes.fromhex(a.removeprefix("0x")): Fichas(t, d, n) for a, t, d, n in filas}
 
 
 def _argumento(direccion: bytes) -> str:
@@ -221,3 +276,21 @@ def leer_tesorerias(llamar: LlamarLote, tokens: Mapping[bytes, Fichas], bloque: 
     """Adonde manda cada aToken lo que gana Aave (debería ser siempre ``TESORERIA``)."""
     lecturas = [(f.a_token, DESTINO) for f in tokens.values()]
     return {a_direccion(r) for r in multicall.leer_todas(llamar, lecturas, bloque)}
+
+
+def leer_usuarios(
+    llamar: LlamarLote, usuarios: Sequence[bytes], bloque: int
+) -> list[tuple[int, int]]:
+    """(mapa de configuración, categoría e-Mode) de cada usuario, según el contrato.
+
+    En el mapa, cada activo ocupa dos bits según su número ``n``: el ``2n``, si lo debe, y el
+    ``2n + 1``, si lo usa como garantía (``es_garantia``).
+    """
+    llamadas = [f + _argumento(u) for u in usuarios for f in (CONFIGURACION, EMODE)]
+    r = [int(x, 16) for x in aave.leer_pool(llamar, llamadas, bloque)]
+    return list(zip(r[::2], r[1::2], strict=True))
+
+
+def es_garantia(mapa: int, numero: int) -> bool:
+    """Si el mapa de configuración de un usuario marca como garantía el activo número ``numero``."""
+    return bool(mapa >> (2 * numero + 1) & 1)

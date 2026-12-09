@@ -14,7 +14,9 @@ copiar() {
     --exclude-table-data=public.progress \
     --exclude-table-data=morpho.position_state \
     --exclude-table-data=morpho.market_state \
-    --exclude-table-data=aave.position_state &&
+    --exclude-table-data=aave.position_state \
+    --exclude-table-data=aave.collateral_state \
+    --exclude-table-data=aave.emode_state &&
     pg_restore --list copia.tmp >/dev/null && # ¿se puede leer?
     mv copia.tmp "vigia_$(date +%F).dump" &&
     ls vigia_*.dump | sort -r | tail -n +15 | xargs -r rm --

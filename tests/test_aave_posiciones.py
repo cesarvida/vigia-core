@@ -121,16 +121,25 @@ def con_reserva(con: Conexion) -> None:
     )
 
 
+def garantia(con: Conexion, bloque: int, usuario: bytes, si: bool) -> None:
+    nombre = "ReserveUsedAsCollateralEnabled" if si else "ReserveUsedAsCollateralDisabled"
+    insertar(con, nombre, bloque, reserve=ACTIVO, user=usuario)
+
+
 def historia(con: Conexion) -> None:
     """Ana deposita, pide prestado, la liquidan y le queda deuda incobrable. Luis la ayuda."""
     con_reserva(con)
     indices(con, 1, 1, 1)
     insertar(con, "Supply", 1, reserve=ACTIVO, user=ANA, onBehalfOf=ANA, amount=1_000)
+    garantia(con, 1, ANA, True)
     indices(con, 2, 2, 1)
+    insertar(con, "UserEModeSet", 2, user=ANA, categoryId=3)
     insertar(con, "Borrow", 2, reserve=ACTIVO, user=ANA, onBehalfOf=ANA, amount=300)
     indices(con, 3, 2, 1.5)
     insertar(con, "Repay", 3, reserve=ACTIVO, user=ANA, repayer=LUIS, amount=150)  # 100 escalados
     indices(con, 4, 2.5, 1.5)
+    garantia(con, 4, ANA, False)  # la quita y la vuelve a poner en la misma transacción
+    garantia(con, 4, ANA, True)
     insertar(con, "Withdraw", 4, reserve=ACTIVO, user=ANA, to=ANA, amount=500)  # 200 escalados
     # Liquidación: 100 de deuda y 100 de garantía, más 10 de comisión para la tesorería.
     indices(con, 5, 2.5, 1.5, tasa=1)
@@ -146,6 +155,8 @@ def historia(con: Conexion) -> None:
     # Deuda incobrable: el ReserveDataUpdated de esa transacción sale después.
     insertar(con, "DeficitCreated", 2_000_000, user=ANA, debtAsset=ACTIVO, amountCreated=200)
     indices(con, 2_000_000, 3, 2)
+    insertar(con, "UserEModeSet", 2_000_000, user=ANA, categoryId=0)
+    garantia(con, 2_000_000, ANA, False)
 
 
 def saldos(con: Conexion, bloque: int) -> dict[bytes, tuple[int, int]]:
@@ -166,6 +177,21 @@ def test_posicion_paso_a_paso(con: Conexion) -> None:
     for bloque, saldo in esperado.items():
         assert saldos(con, bloque) == saldo, bloque
     assert {p.activo for p in P.posiciones(con, 2_000_000)} == {ACTIVO}
+
+
+def test_garantia_y_emode_paso_a_paso(con: Conexion) -> None:
+    """Vale el último cambio. La tesorería nunca pide usar lo suyo como garantía."""
+    historia(con)
+    esperado = {
+        1: {ANA: (True, 0)},
+        2: {ANA: (True, 3)},
+        4: {ANA: (True, 3)},  # la quitó y la volvió a poner: cuenta lo último
+        5: {ANA: (True, 3), TESORERIA: (False, 0)},
+        2_000_000: {ANA: (False, 0), TESORERIA: (False, 0)},
+    }
+    for bloque, banderas in esperado.items():
+        obtenido = {p.direccion: (p.garantia, p.emode) for p in P.posiciones(con, bloque)}
+        assert obtenido == banderas, bloque
 
 
 def test_traspasos_de_un_atoken_desconocido_dan_error(con: Conexion) -> None:
@@ -292,6 +318,26 @@ def test_el_estado_solo_guarda_posiciones_abiertas_y_no_retrocede(con: Conexion)
     assert con.execute("SELECT 1 FROM aave.position_state").fetchall() == []
 
 
+def test_el_estado_solo_guarda_garantias_puestas_y_emodes_elegidos(con: Conexion) -> None:
+    indices(con, 1, 1, 1)
+    insertar(con, "Supply", 1, reserve=ACTIVO, user=ANA, onBehalfOf=ANA, amount=100)
+    insertar(con, "Supply", 1, reserve=ACTIVO, user=LUIS, onBehalfOf=LUIS, amount=100)
+    garantia(con, 1, ANA, True)
+    garantia(con, 1, LUIS, True)
+    insertar(con, "UserEModeSet", 1, user=ANA, categoryId=1)
+    insertar(con, "UserEModeSet", 1, user=LUIS, categoryId=2)
+    P.avanzar(con, 1)
+    garantia(con, 2, ANA, False)
+    insertar(con, "UserEModeSet", 2, user=ANA, categoryId=0)
+    insertar(con, "UserEModeSet", 2, user=LUIS, categoryId=5)
+    P.avanzar(con, 2)
+    assert con.execute("SELECT address FROM aave.collateral_state").fetchall() == [(LUIS,)]
+    assert con.execute("SELECT address, category FROM aave.emode_state").fetchall() == [(LUIS, 5)]
+    P.reiniciar(con)
+    assert con.execute("SELECT 1 FROM aave.collateral_state").fetchall() == []
+    assert con.execute("SELECT 1 FROM aave.emode_state").fetchall() == []
+
+
 def test_si_faltan_eventos_el_estado_no_avanza(con: Conexion) -> None:
     indices(con, 1, 1, 1)
     insertar(con, "Supply", 1, reserve=ACTIVO, user=ANA, onBehalfOf=ANA, amount=10)
@@ -305,13 +351,13 @@ def test_si_faltan_eventos_el_estado_no_avanza(con: Conexion) -> None:
 
 def test_fichas_toma_la_ultima_lectura(con: Conexion) -> None:
     con_reserva(con)
-    assert P.fichas(con) == {ACTIVO: P.Fichas("0x" + A_TOKEN.hex(), "0x" + DEUDA_TOKEN.hex())}
+    assert P.fichas(con) == {ACTIVO: P.Fichas("0x" + A_TOKEN.hex(), "0x" + DEUDA_TOKEN.hex(), 0)}
 
 
 # ------------------------------------------------------------------------------------ el contrato
 
 
-FICHAS = {ACTIVO: P.Fichas("0x" + A_TOKEN.hex(), "0x" + DEUDA_TOKEN.hex())}
+FICHAS = {ACTIVO: P.Fichas("0x" + A_TOKEN.hex(), "0x" + DEUDA_TOKEN.hex(), 0)}
 
 
 def test_lee_totales_saldos_indices_y_tesorerias() -> None:
@@ -324,6 +370,8 @@ def test_lee_totales_saldos_indices_y_tesorerias() -> None:
             (aave.POOL.lower(), P.INDICE_LIQUIDEZ + palabra(ACTIVO.hex())): 2 * RAY,
             (aave.POOL.lower(), P.INDICE_DEUDA + palabra(ACTIVO.hex())): 3 * RAY,
             ("0x" + A_TOKEN.hex(), P.DESTINO): int(P.TESORERIA, 16),
+            (aave.POOL.lower(), P.CONFIGURACION + palabra(ANA.hex())): 0b1001,
+            (aave.POOL.lower(), P.EMODE + palabra(ANA.hex())): 3,
         }
         return "0x" + palabra(respuestas[contrato.lower(), datos])
 
@@ -332,6 +380,14 @@ def test_lee_totales_saldos_indices_y_tesorerias() -> None:
     assert P.leer_saldos(llamar, FICHAS, [(ACTIVO, ANA)], 9) == [(7, 3)]
     assert P.leer_indices(llamar, [ACTIVO], 9) == {ACTIVO: (2 * RAY, 3 * RAY)}
     assert P.leer_tesorerias(llamar, FICHAS, 9) == {P.TESORERIA}
+    assert P.leer_usuarios(llamar, [ANA], 9) == [(0b1001, 3)]
+
+
+def test_mapa_de_configuracion() -> None:
+    """0b1001: el activo 0 no es garantía y se debe; el activo 1 es garantía y no se debe."""
+    assert not P.es_garantia(0b1001, 0)
+    assert P.es_garantia(0b1001, 1)
+    assert not P.es_garantia(0b1001, 2)
 
 
 def test_contrato_que_no_responde_da_error() -> None:
