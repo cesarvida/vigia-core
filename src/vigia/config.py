@@ -4,6 +4,7 @@ Las claves viven en ``.env``, que no se sube al repositorio, y llegan al program
 entorno: ``uv run --env-file .env python scripts/...``.
 """
 
+import logging
 import os
 
 BASE = 8453
@@ -25,3 +26,15 @@ def variable(nombre: str) -> str:
 def nodos() -> list[str]:
     """Nodos de Base a los que preguntar, por orden de preferencia. Llevan la clave en la URL."""
     return [f"https://base-mainnet.g.alchemy.com/v2/{variable('ALCHEMY_API_KEY')}", RPC_RESPALDO]
+
+
+def iniciar_log() -> None:
+    """Mensajes de los programas que tardan o no se paran nunca: con fecha, hora e importancia."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    # httpx apunta la URL de cada petición, y la de Alchemy lleva la clave.
+    for biblioteca in ("httpx", "httpcore"):
+        logging.getLogger(biblioteca).setLevel(logging.WARNING)

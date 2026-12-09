@@ -9,10 +9,9 @@ Genera data/mercados_morpho.parquet (todos los mercados de Base) y data/tokens.p
 import asyncio
 from pathlib import Path
 
-import hypersync
 import polars as pl
 
-from vigia import config, rpc, tokens
+from vigia import fuentes, tokens
 from vigia.indexer import eventos as E
 from vigia.indexer import mercados as M
 
@@ -25,10 +24,7 @@ async def main() -> None:
     liq_aave = pl.read_parquet(DATOS / "liq_aave.parquet")
 
     # 1. Todos los mercados de Morpho Blue en Base, desde su despliegue
-    cliente = hypersync.HypersyncClient(
-        hypersync.ClientConfig(url=config.HYPERSYNC, api_token=config.variable("ENVIO_API_TOKEN"))
-    )
-    logs = await E.descargar(cliente, M.CREATE_MARKET, 0, HASTA)
+    logs = await E.descargar(fuentes.cliente_hypersync(), M.CREATE_MARKET, 0, HASTA)
     mercados = M.a_tabla(logs)
     mercados.write_parquet(DATOS / "mercados_morpho.parquet")
     print(f"Mercados de Morpho en Base: {mercados.height:,}")
@@ -41,8 +37,7 @@ async def main() -> None:
     # 2. Tokens: los de los mercados liquidados de Morpho y los activos de Aave
     tokens_morpho = set(con_liq["token_prestado"]) | set(con_liq["token_colateral"])
     tokens_aave = set(liq_aave["activo_colateral"]) | set(liq_aave["activo_deuda"])
-    llamar = rpc.cliente_rpc(config.nodos())
-    leidos = tokens.leer_tokens(llamar, tokens_morpho | tokens_aave)
+    leidos = tokens.leer_tokens(fuentes.nodo(), tokens_morpho | tokens_aave)
     tabla_tokens = pl.DataFrame(
         [(t.direccion, t.simbolo, t.decimales) for t in leidos],
         schema={"direccion": pl.String, "simbolo": pl.String, "decimales": pl.Int64},

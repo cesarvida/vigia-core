@@ -10,7 +10,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from vigia import config, rpc
+from vigia import fuentes
 from vigia.indexer import bloques as B
 
 DESDE, HASTA = 51_810_776, 62_760_776
@@ -24,7 +24,7 @@ def fecha(ts: int) -> str:
 def main() -> None:
     desde = int(sys.argv[1]) if len(sys.argv) > 1 else DESDE
     hasta = int(sys.argv[2]) if len(sys.argv) > 2 else HASTA
-    leer = B.lector_rpc(rpc.cliente_rpc(config.nodos()))
+    leer = B.lector_rpc(fuentes.nodo())
     tabla = B.construir_tabla(leer, desde, hasta)
     B.guardar(tabla, RUTA)
 

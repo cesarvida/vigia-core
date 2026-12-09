@@ -15,13 +15,13 @@ Cada fila es un log tal como está en la cadena, más la hora de su bloque.
 """
 
 import json
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
 import hypersync
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 ESQUEMA = pa.schema(
@@ -139,7 +139,7 @@ class Progreso:
     def _anotar_archivos(self, archivos: Sequence[Path]) -> None:
         """Anota los archivos que se escribieron justo antes de un corte."""
         for archivo in archivos:
-            desde, hasta = map(int, archivo.stem.split("_")[1:])
+            desde, hasta = rango(archivo)
             if desde < self.siguiente:
                 continue  # ya estaba anotado
             if desde > self.siguiente:
@@ -224,11 +224,18 @@ async def descargar_a_parquet(
     return progreso.filas
 
 
-def contar_por_topic0(archivos: Iterable[Path]) -> dict[bytes, int]:
-    """Número de eventos por topic0 en esos archivos."""
-    cuenta: dict[bytes, int] = {}
+def contar(archivos: Iterable[Path]) -> Counter[tuple[bytes, bytes]]:
+    """Cuántos eventos hay en esos archivos de cada (contrato, topic0)."""
+    cuenta: Counter[tuple[bytes, bytes]] = Counter()
     for ruta in archivos:
-        vc = pc.value_counts(pq.read_table(ruta, columns=["topic0"])["topic0"])
-        for fila in vc.to_pylist():
-            cuenta[fila["values"]] = cuenta.get(fila["values"], 0) + fila["counts"]
+        tabla = pq.read_table(ruta, columns=["direccion", "topic0"])
+        grupos = tabla.group_by(["direccion", "topic0"]).aggregate([([], "count_all")])
+        for fila in grupos.to_pylist():
+            cuenta[fila["direccion"], fila["topic0"]] += fila["count_all"]
     return cuenta
+
+
+def rango(archivo: Path) -> tuple[int, int]:
+    """Primer y último bloque que cubre un archivo, según su nombre."""
+    desde, hasta = map(int, archivo.stem.split("_")[1:])
+    return desde, hasta

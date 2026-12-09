@@ -17,8 +17,13 @@ DATOS = Path("data")
 DESDE, DIAS = date(2026, 9, 26), 63  # 26-sep a 27-nov-2026
 
 
-def millones(x: float | None) -> str:
-    return f"{(x or 0) / 1e6:,.2f} M$"
+def millones(columna: pl.Series) -> str:
+    return f"{float(columna.sum()) / 1e6:,.2f} M$"
+
+
+def mayor(columna: pl.Series) -> str:
+    valores = columna.drop_nulls().to_list()
+    return f"{max(valores, default=0.0):,.0f} $"
 
 
 def main() -> None:
@@ -52,24 +57,24 @@ def main() -> None:
     print(
         f"  eventos con todo valorado:      {m.drop_nulls(['repaid_usd', 'seized_usd']).height:,}"
     )
-    print(f"  deuda repagada:                 {millones(m['repaid_usd'].sum())}")
-    print(f"  colateral incautado:            {millones(m['seized_usd'].sum())}")
+    print(f"  deuda repagada:                 {millones(m['repaid_usd'])}")
+    print(f"  colateral incautado:            {millones(m['seized_usd'])}")
     print(
-        f"  deuda incobrable:               {millones(m['bad_debt_usd'].sum())} en "
+        f"  deuda incobrable:               {millones(m['bad_debt_usd'])} en "
         f"{m.filter(pl.col('bad_debt_assets') != '0').height} eventos con importe, "
         f"{m.filter(pl.col('bad_debt_usd') > 0).height} valorados en más de 0 $"
     )
     print(f"  eventos materiales (>= 100 $):  {m.filter(pl.col('repaid_usd') >= 100).height:,}")
-    print(f"  mayor evento:                   {m['repaid_usd'].max():,.0f} $")
+    print(f"  mayor evento:                   {mayor(m['repaid_usd'])}")
 
     print("\nAAVE")
     print(
         f"  eventos con deuda valorada:     {a['debt_usd'].is_not_null().sum():,} de {a.height:,}"
     )
-    print(f"  deuda repagada:                 {millones(a['debt_usd'].sum())}")
-    print(f"  colateral incautado:            {millones(a['collateral_usd'].sum())}")
+    print(f"  deuda repagada:                 {millones(a['debt_usd'])}")
+    print(f"  colateral incautado:            {millones(a['collateral_usd'])}")
     print(f"  eventos materiales (>= 100 $):  {a.filter(pl.col('debt_usd') >= 100).height:,}")
-    print(f"  mayor evento:                   {a['debt_usd'].max():,.0f} $")
+    print(f"  mayor evento:                   {mayor(a['debt_usd'])}")
 
 
 if __name__ == "__main__":

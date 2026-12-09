@@ -191,6 +191,6 @@ def test_borra_restos_temporales(tmp_path: Path) -> None:
     assert not list(tmp_path.glob("*.tmp"))
 
 
-def test_contar_por_topic0(tmp_path: Path) -> None:
+def test_contar(tmp_path: Path) -> None:
     descargar(CadenaFalsa(), tmp_path)
-    assert masiva.contar_por_topic0(tmp_path.glob("*.parquet")) == {T0: 50}
+    assert masiva.contar(tmp_path.glob("*.parquet")) == {(b"\xbb" * 20, T0): 50}

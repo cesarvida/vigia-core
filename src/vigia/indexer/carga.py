@@ -9,12 +9,14 @@ Los datos y la anotación se confirman a la vez. Si el proceso se corta, Postgre
 archivo a medias y al relanzar se repite entero: ni se pierde ni se duplica.
 """
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Collection
 from pathlib import Path
 
 import pyarrow.parquet as pq
 
 from vigia.bd import Conexion
+from vigia.config import BASE
 
 # Columna del Parquet → tipo en PostgreSQL. COPY binario no convierte tipos: hay que decirlos.
 _COLUMNAS = {
@@ -83,10 +85,11 @@ def cargar_archivo(con: Conexion, fuente: str, ruta: Path) -> tuple[int, int]:
     return tabla.num_rows, insertadas
 
 
-def contar_por_topic0(con: Conexion, direcciones: Sequence[bytes]) -> dict[bytes, int]:
-    """Número de eventos de unos contratos en ``events_raw``, por topic0."""
+def contar(con: Conexion, contratos: Collection[bytes], hasta: int) -> Counter[tuple[bytes, bytes]]:
+    """Cuántos eventos hay en ``events_raw`` de cada (contrato, topic0) hasta un bloque."""
     filas = con.execute(
-        "SELECT topic0, count(*) FROM events_raw WHERE address = ANY(%s) GROUP BY topic0",
-        (list(direcciones),),
+        "SELECT address, topic0, count(*) FROM events_raw"
+        " WHERE chain_id = %s AND address = ANY(%s) AND block <= %s GROUP BY address, topic0",
+        (BASE, list(contratos), hasta),
     )
-    return {bytes(topic0): n for topic0, n in filas}
+    return Counter({(bytes(contrato), bytes(topic0)): n for contrato, topic0, n in filas})

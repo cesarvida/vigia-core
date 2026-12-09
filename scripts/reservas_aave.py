@@ -11,37 +11,13 @@ Sin DATABASE_URL solo muestra las tablas.
 import os
 import sys
 
-from vigia import bd, config, rpc
-from vigia.indexer import aave, abi, bloques
+from vigia import bd, fuentes
 from vigia.indexer import aave_reservas as R
-from vigia.indexer.eventos import a_direccion, palabras
-
-
-def contrastar(llamar: rpc.LlamarLote, reservas: list[R.Reserva], bloque: int) -> list[str]:
-    """Diferencias entre nuestra lectura y la del PoolDataProvider de Aave."""
-
-    def llamada(destino: str, datos: str) -> rpc.Llamada:
-        return "eth_call", [{"to": destino, "data": datos}, hex(bloque)]
-
-    [proveedor] = aave.leer_pool(llamar, [abi.selector("ADDRESSES_PROVIDER()")], bloque)
-    [r] = llamar([llamada(a_direccion(proveedor), abi.selector("getPoolDataProvider()"))])
-    datos = a_direccion(r["result"])
-    funcion = abi.selector("getReserveConfigurationData(address)")
-    respuestas = llamar([llamada(datos, funcion + x.asset[2:].rjust(64, "0")) for x in reservas])
-    errores = []
-    for x, r in zip(reservas, respuestas, strict=True):
-        p = [int(v, 16) for v in palabras(r["result"])]
-        # decim., LTV, umbral, bonus, reserve factor, colateral, prestable, -, activo, congelado
-        suyo = [*p[:5], bool(p[6]), bool(p[8]), bool(p[9])]
-        nuestro = [x.decimals, x.ltv, x.liquidation_threshold, x.liquidation_bonus]
-        nuestro += [x.reserve_factor, x.borrowing_enabled, x.active, x.frozen]
-        if suyo != nuestro:
-            errores.append(f"{x.symbol}: Vigía {nuestro}, Aave {suyo}")
-    return errores
+from vigia.indexer import bloques
 
 
 def main() -> None:
-    llamar = rpc.cliente_rpc(config.nodos())
+    llamar = fuentes.nodo()
     bloque, ts = bloques.ultimo_definitivo(llamar)
     reservas = R.leer_reservas(llamar, bloque)
     emodes = R.leer_emodes(llamar, bloque)
@@ -75,7 +51,7 @@ def main() -> None:
             f"  ·  deuda: {', '.join(nombre[a] for a in e.borrowable) or '-'}"
         )
 
-    errores = contrastar(llamar, reservas, bloque)
+    errores = R.contrastar(llamar, reservas, bloque)
     if errores:
         sys.exit("\nNo coincide con Aave:\n" + "\n".join(errores))
     print(f"\n{len(reservas)} activos contrastados con el PoolDataProvider de Aave: idénticos")

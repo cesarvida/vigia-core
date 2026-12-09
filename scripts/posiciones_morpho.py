@@ -15,7 +15,7 @@ from pathlib import Path
 
 import polars as pl
 
-from vigia import bd, config, rpc
+from vigia import bd, config, fuentes
 from vigia.indexer import bloques
 from vigia.indexer import morpho_posiciones as P
 
@@ -28,7 +28,7 @@ def main() -> None:
     bloque = int(sys.argv[1])
     if bloque >= json.loads(PROGRESO.read_text(encoding="utf-8"))["siguiente_bloque"]:
         sys.exit(f"Los eventos descargados no llegan al bloque {bloque:,}")
-    llamar = rpc.cliente_rpc(config.nodos())
+    llamar = fuentes.nodo()
     ts = bloques.lector_rpc(llamar)([bloque])[bloque]
 
     with bd.conectar(config.variable("DATABASE_URL")) as con:

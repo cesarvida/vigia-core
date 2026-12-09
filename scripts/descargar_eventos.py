@@ -7,45 +7,39 @@ Guarda en data/morpho_eventos/ o data/aave_eventos/. Es reanudable: si se interr
 sigue donde iba. Relanzarlo días después solo descarga lo nuevo. Se detiene en el último bloque
 definitivo (*finalized*), que ya no puede cambiar aunque la cadena se reorganice.
 
-Con el plan gratuito de HyperSync (15 peticiones por minuto) baja unos 135.000 eventos por minuto.
-La primera vez, Morpho (25,8 millones) tarda algo más de 3 horas.
+Con el plan gratuito de HyperSync (15 peticiones por minuto) baja unos 135.000 eventos por minuto:
+la primera vez, Morpho (26 millones) tarda algo más de 3 horas y Aave (41 millones), unas 5.
 """
 
+import argparse
 import asyncio
-import sys
+import logging
 import time
+from collections import Counter
 from pathlib import Path
 
-import hypersync
+from vigia import config, fuentes
+from vigia.indexer import bloques, masiva
+from vigia.indexer.protocolos import PROTOCOLOS
 
-from vigia import config, rpc
-from vigia.indexer import aave, bloques, masiva, morpho
-
-ABIS = {"morpho": morpho.ABI, "aave": aave.ABI}
+log = logging.getLogger("descarga")
 
 
 async def main() -> None:
-    if len(sys.argv) < 2 or sys.argv[1] not in ABIS:
-        sys.exit(f"Indica el protocolo: {' o '.join(ABIS)}")
-    protocolo = sys.argv[1]
-    carpeta = Path(f"data/{protocolo}_eventos")
-    cliente = hypersync.HypersyncClient(
-        hypersync.ClientConfig(
-            url=config.HYPERSYNC,
-            api_token=config.variable("ENVIO_API_TOKEN"),
-            # Con 30 s y 12 reintentos (por defecto), un rato de Internet lento corta la descarga.
-            http_req_timeout_millis=180_000,
-            max_num_retries=50,
-        )
-    )
-    llamar = rpc.cliente_rpc(config.nodos())
-    hasta = min(await cliente.get_height(), bloques.ultimo_definitivo(llamar)[0])
-    if len(sys.argv) > 2:
-        hasta = min(hasta, int(sys.argv[2]))
-    # Los aTokens se leen después de fijar el último bloque: así no falta ninguno creado antes.
-    filtro = (
-        morpho.filtro() if protocolo == "morpho" else aave.filtro(aave.atokens(llamar).values())
-    )
+    opciones = argparse.ArgumentParser(description="Descarga el histórico de eventos a Parquet")
+    opciones.add_argument("protocolo", choices=PROTOCOLOS)
+    opciones.add_argument("hasta", type=int, nargs="?", help="último bloque (si no, el definitivo)")
+    args = opciones.parse_args()
+    config.iniciar_log()
+
+    protocolo = PROTOCOLOS[args.protocolo]
+    carpeta = Path(f"data/{protocolo.nombre}_eventos")
+    cliente, llamar = fuentes.cliente_hypersync(), fuentes.nodo()
+    hasta: int = min(await cliente.get_height(), bloques.ultimo_definitivo(llamar)[0])
+    if args.hasta:
+        hasta = min(hasta, args.hasta)
+    # Los contratos se leen después de fijar el último bloque: así no falta ninguno creado antes.
+    filtro = protocolo.filtro(llamar)
 
     inicio = time.monotonic()
     ultimo_aviso = 0.0
@@ -53,27 +47,25 @@ async def main() -> None:
     def avanzar(bloque: int, filas: int) -> None:
         nonlocal ultimo_aviso
         ahora = time.monotonic()
-        if ahora - ultimo_aviso < 60 and bloque <= hasta:
-            return
-        ultimo_aviso = ahora
-        minutos = (ahora - inicio) / 60
-        print(
-            f"{time.strftime('%H:%M:%S')}  bloque {bloque:>11,} de {hasta:,} "
-            f"({bloque / hasta:6.1%})  eventos {filas:>11,}  {minutos:5.1f} min",
-            flush=True,
-        )
+        if ahora - ultimo_aviso >= 60 or bloque > hasta:
+            ultimo_aviso = ahora
+            log.info("bloque %s de %s (%.1f %%), %s eventos", f"{bloque:,}", f"{hasta:,}",
+                     100 * bloque / hasta, f"{filas:,}")  # fmt: skip
 
     contratos = sum(len(c) for c in filtro)
-    print(f"Descargando {protocolo} ({contratos} contratos) hasta el bloque {hasta:,}", flush=True)
+    log.info("%s: %s contratos, hasta el bloque %s", protocolo.nombre, contratos, f"{hasta:,}")
     total = await masiva.descargar_a_parquet(cliente, filtro, 0, hasta, carpeta, al_avanzar=avanzar)
 
-    print(f"\nTerminado: {total:,} eventos en {(time.monotonic() - inicio) / 60:.1f} min")
-    archivos = list(carpeta.glob("eventos_*.parquet"))
+    archivos = sorted(carpeta.glob("eventos_*.parquet"))
     tamano = sum(f.stat().st_size for f in archivos) / 1e9
-    print(f"Disco: {tamano:.2f} GB en {len(archivos)} archivos")
-    nombres = {bytes.fromhex(e.topic0[2:]): e.nombre for e in ABIS[protocolo].values()}
-    for topic0, n in sorted(masiva.contar_por_topic0(archivos).items(), key=lambda kv: -kv[1]):
-        print(f"  {nombres.get(topic0, topic0.hex()):<32} {n:>12,}")
+    minutos = (time.monotonic() - inicio) / 60
+    log.info("Terminado en %.1f min", minutos)
+    print(f"{total:,} eventos en {len(archivos)} archivos ({tamano:.2f} GB)")
+    por_evento: Counter[bytes] = Counter()
+    for (_, topic0), n in masiva.contar(archivos).items():
+        por_evento[topic0] += n
+    for topic0, n in por_evento.most_common():
+        print(f"  {protocolo.eventos.get(topic0, topic0.hex()):<32} {n:>12,}")
 
 
 if __name__ == "__main__":

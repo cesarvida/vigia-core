@@ -12,10 +12,9 @@ import sys
 import time
 from pathlib import Path
 
-import hypersync
 import numpy as np
 
-from vigia import config
+from vigia import fuentes
 from vigia.indexer import bloques as B
 from vigia.indexer import eventos as E
 from vigia.indexer import liquidaciones as L
@@ -27,9 +26,7 @@ DATOS = Path("data")
 async def main() -> None:
     desde = int(sys.argv[1]) if len(sys.argv) > 1 else DESDE
     hasta = int(sys.argv[2]) if len(sys.argv) > 2 else HASTA
-    cliente = hypersync.HypersyncClient(
-        hypersync.ClientConfig(url=config.HYPERSYNC, api_token=config.variable("ENVIO_API_TOKEN"))
-    )
+    cliente = fuentes.cliente_hypersync()
     ruta_tabla = DATOS / "bloques_tiempo.parquet"
     tabla_bloques = B.cargar(ruta_tabla) if ruta_tabla.exists() else None
 

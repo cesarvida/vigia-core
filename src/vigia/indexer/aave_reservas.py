@@ -16,6 +16,7 @@ from dataclasses import astuple, dataclass, fields
 from datetime import UTC, datetime
 from typing import Any
 
+from vigia import multicall
 from vigia.bd import Conexion
 from vigia.indexer import aave, abi
 from vigia.indexer.eventos import a_direccion, palabras
@@ -181,6 +182,32 @@ def leer_emodes(llamar: LlamarLote, bloque: int) -> list[EMode]:
             )
         )
     return resultado
+
+
+def contrastar(llamar: LlamarLote, reservas: Sequence[Reserva], bloque: int) -> list[str]:
+    """Diferencias con el PoolDataProvider de Aave, que da los mismos datos ya decodificados."""
+    [respuesta] = aave.leer_pool(llamar, [_llamada("ADDRESSES_PROVIDER()")], bloque)
+    proveedor = a_direccion(respuesta)
+    [respuesta] = multicall.leer_todas(
+        llamar, [(proveedor, _llamada("getPoolDataProvider()"))], bloque
+    )
+    datos = a_direccion(respuesta)
+    respuestas = multicall.leer_todas(
+        llamar,
+        [(datos, _llamada("getReserveConfigurationData(address)", r.asset)) for r in reservas],
+        bloque,
+        palabras_min=10,
+    )
+    errores = []
+    for r, respuesta in zip(reservas, respuestas, strict=True):
+        p = [int(v, 16) for v in palabras(respuesta)]
+        # decim., LTV, umbral, bonus, reserve factor, colateral, prestable, -, activo, congelado
+        suyo = [*p[:5], bool(p[6]), bool(p[8]), bool(p[9])]
+        nuestro = [r.decimals, r.ltv, r.liquidation_threshold, r.liquidation_bonus]
+        nuestro += [r.reserve_factor, r.borrowing_enabled, r.active, r.frozen]
+        if suyo != nuestro:
+            errores.append(f"{r.symbol}: Vigía {nuestro}, Aave {suyo}")
+    return errores
 
 
 def guardar(con: Conexion, filas: Sequence[Reserva] | Sequence[EMode], bloque: int, ts: int) -> int:

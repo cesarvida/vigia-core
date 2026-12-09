@@ -102,6 +102,23 @@ def test_leer_reservas_y_emodes() -> None:
     assert (emode.collateral, emode.borrowable) == ((ACTIVO,), ())
 
 
+def test_contrastar_con_aave() -> None:
+    proveedor, datos = "0x" + "e1" * 20, "0x" + "e2" * 20
+    bonus = 10600
+
+    def responder(contrato: str, llamada: str) -> str:
+        if contrato == datos:
+            assert llamada == abi.selector("getReserveConfigurationData(address)") + palabra(ACTIVO)
+            return "0x" + "".join(map(palabra, (8, 8100, 8400, bonus, 5000, 1, 1, 0, 1, 0)))
+        return "0x" + palabra(proveedor if contrato != proveedor else datos)
+
+    reservas = R.leer_reservas(pool(decimales_token=8), 1)
+    assert R.contrastar(nodo_falso(responder), reservas, 1) == []
+    bonus = 10500
+    [error] = R.contrastar(nodo_falso(responder), reservas, 1)
+    assert error.startswith("cbBTC: ")
+
+
 def test_decimales_distintos_dan_error() -> None:
     """Con los decimales mal, todos los importes saldrían multiplicados o divididos por 10^n."""
     with pytest.raises(RuntimeError, match="Decimales"):

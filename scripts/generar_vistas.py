@@ -7,14 +7,13 @@ Para aplicarlas a la base de datos: scripts/migrar.py.
 """
 
 from vigia import migraciones
-from vigia.indexer import aave, morpho
+from vigia.indexer.protocolos import PROTOCOLOS
 
 
 def main() -> None:
-    archivos = {"01_morpho.sql": morpho.sql_vistas(), "02_aave.sql": aave.sql_vistas()}
-    for nombre, sql in archivos.items():
-        ruta = migraciones.CARPETA / "views" / nombre
-        ruta.write_text(sql, encoding="utf-8", newline="\n")
+    for i, protocolo in enumerate(PROTOCOLOS.values(), 1):
+        ruta = migraciones.CARPETA / f"views/{i:02d}_{protocolo.nombre}.sql"
+        ruta.write_text(protocolo.sql_vistas(), encoding="utf-8", newline="\n")
         print(f"Escrito {ruta}")
 
 

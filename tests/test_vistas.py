@@ -9,6 +9,7 @@ from vigia import migraciones
 from vigia.bd import Conexion
 from vigia.indexer import aave, mercados, morpho, vistas
 from vigia.indexer.abi import EventoAbi, Parametro
+from vigia.indexer.protocolos import PROTOCOLOS
 
 MAX_UINT = 2**256 - 1
 
@@ -49,8 +50,8 @@ def test_tipo_no_soportado_da_error() -> None:
 
 def test_el_sql_guardado_coincide_con_el_abi() -> None:
     guardado = {a.nombre: a.sql for a in migraciones.leer(migraciones.CARPETA / "views")}
-    assert guardado["views/01_morpho.sql"] == morpho.sql_vistas()
-    assert guardado["views/02_aave.sql"] == aave.sql_vistas()
+    for i, protocolo in enumerate(PROTOCOLOS.values(), 1):
+        assert guardado[f"views/{i:02d}_{protocolo.nombre}.sql"] == protocolo.sql_vistas()
 
 
 def insertar(

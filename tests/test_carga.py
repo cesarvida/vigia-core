@@ -108,9 +108,9 @@ def test_cada_archivo_queda_confirmado(con: Conexion, url_bd: str, tmp_path: Pat
         assert contar(otra) == 10
 
 
-def test_contar_por_topic0(con: Conexion, tmp_path: Path) -> None:
+def test_contar(con: Conexion, tmp_path: Path) -> None:
     carga.cargar_archivo(con, "morpho", escribir(tmp_path, 0, 49))
     otro = b"\xaa" * 20
-    assert carga.contar_por_topic0(con, [CONTRATO]) == {T0: 50}
-    assert carga.contar_por_topic0(con, [otro, CONTRATO]) == {T0: 50}
-    assert carga.contar_por_topic0(con, [otro]) == {}
+    assert carga.contar(con, [otro, CONTRATO], hasta=100) == {(CONTRATO, T0): 50}
+    assert carga.contar(con, [CONTRATO], hasta=9) == {(CONTRATO, T0): 10}
+    assert carga.contar(con, [otro], hasta=100) == {}
