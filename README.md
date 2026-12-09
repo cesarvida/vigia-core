@@ -7,7 +7,7 @@
 
 Este repositorio es el núcleo abierto: el indexador de eventos y el motor de riesgo determinista. Empieza por **Morpho Blue** y **Aave V3** en la red **Base**.
 
-> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave, que coinciden con los contratos en todos los mercados y activos. Faltan las garantías y el e-Mode de Aave, el factor de salud y todo lo que viene después.
+> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave (con sus garantías y su e-Mode), que coinciden con los contratos en todos los mercados y activos. Faltan el factor de salud y todo lo que viene después.
 
 ## Alcance
 
@@ -82,7 +82,7 @@ Con los datos dentro:
 |---|---|
 | Saber hasta dónde llegan los datos | `scripts/estado.py` |
 | Posiciones de Morpho en un bloque, comparadas con el contrato | `scripts/posiciones_morpho.py [bloque]` |
-| Posiciones de Aave en un bloque, comparadas con el contrato | `scripts/posiciones_aave.py [bloque]` |
+| Posiciones de Aave en un bloque (saldos, garantías y e-Mode), comparadas con el contrato | `scripts/posiciones_aave.py [bloque]` |
 | Qué mercados de Morpho son de fiar y cuánto deben | `scripts/revisar_mercados.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
 
