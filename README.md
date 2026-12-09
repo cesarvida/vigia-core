@@ -29,7 +29,7 @@ Qué **no** es Vigía:
 | Fase | Resultado |
 |---|---|
 | 0 · Cimientos | Repositorio con CI y base de datos; cifras del análisis inicial reproducidas |
-| 1 · Datos on-chain | Indexador de Morpho Blue y Aave V3 en Base y fotos horarias del HF de todas las posiciones |
+| 1 · Datos on-chain | Indexador de Morpho Blue y Aave V3 en Base y fotos del HF de las posiciones (cada hora, las de 100 $ o más) |
 | 2 · Motor de riesgo | Motor de estrés y deuda en riesgo; radar público con el estado de los mercados de Base |
 | 3 · Machine learning | Probabilidad calibrada de liquidación a 24 y 72 h que mejora la referencia analítica |
 | 4 · Agente, MCP, alertas y API | Alertas, servidor MCP y API |

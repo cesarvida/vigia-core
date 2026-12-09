@@ -89,6 +89,10 @@ services:
     volumes:
       - ./db/copias:/db:ro
       - ./data/copias:/copias
+    healthcheck: # ¿hay alguna copia de las últimas 26 horas?
+      test: ["CMD-SHELL", "find /copias -name 'vigia_*.dump' -mmin -1560 | grep -q ."]
+      start_period: 5m
+      interval: 10m
     logging:
       driver: local
 
