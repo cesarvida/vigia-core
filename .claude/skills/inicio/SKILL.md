@@ -14,5 +14,9 @@ Estado del repositorio:
    créala tú (Nombre «Txx · Sesión n», Tarea, Inicio = ahora, Modelo). No hay botones ▶/■:
    el cronómetro lo llevan /inicio y /cierre.
 4. Ejecuta `uv run pytest -q` y dime si algo falla.
-5. Resume en 5 líneas dónde lo dejamos y propón un plan de pasos de 20-40 minutos.
+5. Guía: ejecuta `uv run python ../vigia-ml/docs/revisar_guia.py`. Si avisa de algo (suelen ser
+   cambios hechos fuera de una sesión), pon al día ../vigia-ml/docs/GUIA.md como en el paso 6c de
+   /cierre.
+6. Resume en 5 líneas dónde lo dejamos y propón un plan de pasos de 20-40 minutos. Dime también qué
+   apartados de ../vigia-ml/docs/GUIA.md conviene repasar antes de empezar.
    No escribas código hasta que lo apruebe.

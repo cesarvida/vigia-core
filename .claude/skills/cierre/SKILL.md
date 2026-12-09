@@ -16,5 +16,14 @@ disable-model-invocation: true
    «Cambios pendientes del plan» de ../vigia-ml/docs/ESTADO.md.
 6. Actualiza ../vigia-ml/docs/ESTADO.md: fase, tarea, horas acumuladas según Notion y bloqueos.
    Haz commit en vigia-ml también.
+6c. Guía (../vigia-ml/docs/GUIA.md), para que yo pueda repasar el proyecto entero:
+   - Haz antes commit de todo lo demás y ejecuta `uv run python ../vigia-ml/docs/revisar_guia.py`:
+     dice qué archivos faltan en la guía y cuáles han cambiado desde la última vez.
+   - Explica cada archivo nuevo (qué hace, cómo encaja, en qué tarea nació, con su enlace) y corrige
+     lo que diga de los que han cambiado. Pon al día también el glosario, el flujo de datos, las
+     tareas, los servicios, las cifras clave y «Última actualización», y añade una fila al
+     «Historial de la guía».
+   - Termina con `uv run python ../vigia-ml/docs/revisar_guia.py --anotar` (apunta los commits
+     revisados y vuelve a comprobar): no debe avisar de nada. Haz commit en vigia-ml.
 7. Pregúntame qué he aprendido y guárdalo con mis palabras en «Aprendido».
 8. Dime a qué hora ha quedado el Fin de la sesión.
