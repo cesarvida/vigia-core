@@ -8,7 +8,8 @@ los saldos ya sumados (los pone al día scripts/ingesta.py) hay que sumarlo todo
 
 Comprueba que la deuda total de cada mercado coincide con la del contrato en ese bloque: si alguna
 no coincide, termina con error y no guarda nada. Guarda data/posiciones/morpho_<bloque>.parquet, con
-las cantidades como texto (enteros exactos en unidades mínimas).
+las cantidades como texto (enteros exactos en unidades mínimas). Para sumar dólares hay que quedarse
+con ``mercado_de_fiar``: hay muchos mercados con tokens inventados (``vigia.indexer.fiabilidad``).
 """
 
 import sys
@@ -18,7 +19,7 @@ from pathlib import Path
 import polars as pl
 
 from vigia import bd, config, fuentes, progreso
-from vigia.indexer import bloques
+from vigia.indexer import bloques, fiabilidad
 from vigia.indexer import morpho_posiciones as P
 
 
@@ -37,6 +38,14 @@ def main() -> None:
         print("Sumando la deuda de cada mercado...", flush=True)
         deudas = P.deudas(con, bloque)
         params = P.parametros(con)
+        de_fiar = {
+            m
+            for (m,) in con.execute(
+                "SELECT market_id FROM markets WHERE chain_id = %s AND protocol = 'morpho'"
+                " AND status = %s",
+                (config.BASE, fiabilidad.OK),
+            )
+        }
 
     suma: Counter[bytes] = Counter()
     for p in posiciones:
@@ -67,6 +76,7 @@ def main() -> None:
             {
                 "bloque": bloque,
                 "mercado": "0x" + p.mercado.hex(),
+                "mercado_de_fiar": "0x" + p.mercado.hex() in de_fiar,
                 "direccion": "0x" + p.direccion.hex(),
                 "garantia": str(p.garantia),
                 "participaciones": str(p.participaciones),
@@ -75,12 +85,14 @@ def main() -> None:
             for p in posiciones
         ]
     ).sort("mercado", "direccion")
+    con_deuda = tabla.filter(pl.col("participaciones") != "0")
     ruta = Path(f"data/posiciones/morpho_{bloque}.parquet")
     ruta.parent.mkdir(parents=True, exist_ok=True)
     tabla.write_parquet(ruta)
 
-    con_deuda = tabla.filter(pl.col("participaciones") != "0")
+    fiables = con_deuda.filter("mercado_de_fiar").height
     print(f"Posiciones: {tabla.height:,} ({con_deuda.height:,} con deuda)")
+    print(f"Con deuda y en mercados de fiar: {fiables:,}")
     print(f"Usuarios con deuda: {con_deuda['direccion'].n_unique():,}")
     atrasados = sum(
         al_dia[m].activos > deudas[m].activos + deudas[m].activos // 1000 for m in activos

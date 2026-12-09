@@ -14,13 +14,22 @@ hasta dónde se ha llegado. Si el programa se corta, al arrancar sigue por ahí.
 import logging
 import math
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 
 import pyarrow as pa
 
 from vigia import bd, progreso
 from vigia.bd import Conexion
-from vigia.indexer import aave_reservas, bloques, carga, masiva, mercados, morpho_posiciones
+from vigia.indexer import (
+    aave_reservas,
+    bloques,
+    carga,
+    fiabilidad,
+    masiva,
+    mercados,
+    morpho_posiciones,
+)
 from vigia.indexer.masiva import ClienteArrow, Filtro
 from vigia.indexer.protocolos import PROTOCOLOS
 from vigia.rpc import LlamarLote
@@ -37,6 +46,9 @@ contrato entra en la lista antes de que sean definitivos sus primeros eventos.""
 
 CADA_REGLAS = 60 * 60
 """Segundos entre lecturas de las reglas de riesgo de Aave."""
+
+CADA_REVISION = 24 * 60 * 60
+"""Segundos entre revisiones de qué mercados de Morpho son de fiar."""
 
 
 def _guardar(con: Conexion, eventos: pa.Table, desde: int, hasta: int, definitivo: int) -> None:
@@ -105,9 +117,12 @@ class Ingesta:
                 *(f"{hasta:,}", f"{self.definitivo:,}", leidos, nuevos, self.reloj() - inicio),
             )
             self._de_vez_en_cuando("reglas de Aave", CADA_REGLAS, lambda: self._leer_reglas(con))
+            self._de_vez_en_cuando(
+                "mercados de fiar", CADA_REVISION, lambda: self._revisar_mercados(con)
+            )
 
     def _de_vez_en_cuando(self, nombre: str, segundos: float, leer: Callable[[], None]) -> None:
-        """Lee algo del nodo, si toca. Si el nodo falla, se vuelve a probar en la vuelta siguiente.
+        """Lee algo de fuera, si toca. Si falla, se vuelve a probar en la vuelta siguiente.
 
         Mientras tanto vale lo que se leyó la última vez.
         """
@@ -135,3 +150,7 @@ class Ingesta:
         cambios += aave_reservas.guardar(con, emodes, bloque, ts)
         if cambios:
             log.info("Aave ha cambiado %s reglas de riesgo", cambios)
+
+    def _revisar_mercados(self, con: Conexion) -> None:
+        estados = Counter(m.estado for m in fiabilidad.revisar(con, self.llamar))
+        log.info("Mercados de Morpho: %s", ", ".join(f"{n} {e}" for e, n in estados.items()))

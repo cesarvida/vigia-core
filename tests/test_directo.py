@@ -239,6 +239,7 @@ def crear(
     monkeypatch.setattr(directo, "PROTOCOLOS", {"morpho": protocolo, "aave": protocolo})
     for funcion in ("leer_reservas", "leer_emodes", "guardar"):
         monkeypatch.setattr(f"vigia.indexer.aave_reservas.{funcion}", lambda *_: 0)
+    monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", lambda *_: [])
     empezar(con_confirmada)
 
     def nueva(cadena: Cadena, nodo: NodoFalso, reloj: Callable[[], float]) -> directo.Ingesta:
