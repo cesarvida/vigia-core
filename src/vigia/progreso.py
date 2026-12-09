@@ -1,9 +1,22 @@
 """Hasta qué bloque ha llegado cada proceso (tabla ``progress``)."""
 
+from datetime import timedelta
+from typing import NamedTuple
+
 from vigia.bd import Conexion
 from vigia.config import BASE
 
 SIN_EMPEZAR = -1
+
+REGLAS = "reglas.aave"
+"""Lectura de las reglas de riesgo de Aave."""
+
+REVISION = "mercados.morpho"
+"""Revisión de qué mercados de Morpho son de fiar."""
+
+RETRASO_MAXIMO = timedelta(minutes=30)
+RETRASOS_MAXIMOS = {REGLAS: timedelta(hours=6), REVISION: timedelta(days=2)}
+"""Cuánto puede llevar un proceso sin avanzar. Estos dos no se hacen en cada vuelta."""
 
 
 def eventos(protocolo: str) -> str:
@@ -28,6 +41,26 @@ def anotar(con: Conexion, proceso: str, bloque: int) -> None:
         " ON CONFLICT (chain_id, process) DO UPDATE SET block = EXCLUDED.block, updated_at = now()",
         (BASE, proceso, bloque),
     )
+
+
+class Estado(NamedTuple):
+    proceso: str
+    bloque: int
+    retraso: timedelta  # desde la última vez que avanzó
+
+    @property
+    def parado(self) -> bool:
+        return self.retraso > RETRASOS_MAXIMOS.get(self.proceso, RETRASO_MAXIMO)
+
+
+def estados(con: Conexion) -> list[Estado]:
+    """Cómo va cada proceso, por orden alfabético."""
+    filas = con.execute(
+        "SELECT process, block, now() - updated_at FROM progress WHERE chain_id = %s"
+        " ORDER BY process",
+        (BASE,),
+    )
+    return [Estado(*fila) for fila in filas]
 
 
 def borrar(con: Conexion, proceso: str) -> None:

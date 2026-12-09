@@ -53,6 +53,12 @@ CADA_REGLAS = 60 * 60
 CADA_REVISION = 24 * 60 * 60
 """Segundos entre revisiones de qué mercados de Morpho son de fiar."""
 
+REINTENTO = 1 / 24
+"""Si una lectura falla, se espera esta parte de lo normal (la revisión diaria, una hora).
+
+Con un fallo que dure, repetirlas en cada vuelta gastaría las peticiones gratuitas de todo el mes.
+"""
+
 
 def _guardar(con: Conexion, eventos: pa.Table, desde: int, hasta: int, definitivo: int) -> None:
     """Guarda los eventos de los bloques ``desde`` a ``hasta``: todo o nada."""
@@ -103,7 +109,7 @@ class Ingesta:
         self.reloj = reloj
         self.definitivo = -1
         self.filtro: dict[tuple[str, ...], Sequence[str]] = {}
-        self._ultima_vez: dict[str, float] = {}
+        self._proxima_vez: dict[str, float] = {}
 
     async def vuelta(self) -> None:
         self._de_vez_en_cuando("bloque definitivo", CADA_DEFINITIVO, self._leer_definitivo)
@@ -127,18 +133,16 @@ class Ingesta:
             )
 
     def _de_vez_en_cuando(self, nombre: str, segundos: float, leer: Callable[[], None]) -> None:
-        """Lee algo de fuera, si toca. Si falla, se vuelve a probar en la vuelta siguiente.
-
-        Mientras tanto vale lo que se leyó la última vez.
-        """
-        if self.reloj() - self._ultima_vez.get(nombre, -math.inf) < segundos:
+        """Lee algo de fuera, si toca. Si falla, vale lo que se leyó la última vez."""
+        if self.reloj() < self._proxima_vez.get(nombre, -math.inf):
             return
         try:
             leer()
-        except RuntimeError as e:
-            log.warning("No se ha podido leer: %s. %s", nombre, e)
-        else:
-            self._ultima_vez[nombre] = self.reloj()
+        except Exception as e:  # sea lo que sea, los eventos tienen que seguir entrando
+            previsto = isinstance(e, RuntimeError)
+            log.warning("No se ha podido leer: %s. %s", nombre, e, exc_info=not previsto)
+            segundos *= REINTENTO
+        self._proxima_vez[nombre] = self.reloj() + segundos
 
     def _leer_definitivo(self) -> None:
         definitivo, _ = bloques.ultimo_definitivo(self.llamar)
@@ -153,9 +157,11 @@ class Ingesta:
         emodes = aave_reservas.leer_emodes(self.llamar, bloque)
         cambios = aave_reservas.guardar(con, reservas, bloque, ts)
         cambios += aave_reservas.guardar(con, emodes, bloque, ts)
+        progreso.anotar(con, progreso.REGLAS, bloque)
         if cambios:
             log.info("Aave ha cambiado %s reglas de riesgo", cambios)
 
     def _revisar_mercados(self, con: Conexion) -> None:
         estados = Counter(m.estado for m in fiabilidad.revisar(con, self.llamar))
+        progreso.anotar(con, progreso.REVISION, progreso.leer(con, morpho_posiciones.ESTADO))
         log.info("Mercados de Morpho: %s", ", ".join(f"{n} {e}" for e, n in estados.items()))

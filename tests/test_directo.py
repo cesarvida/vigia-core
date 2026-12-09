@@ -263,6 +263,7 @@ def test_si_el_nodo_falla_la_ingesta_sigue(
     assert guardados(con_confirmada) == esperados(cadena, definitivo=1)
 
     nodo.caido, nodo.definitivo = False, 2
+    ahora[0] += 60  # en la vuelta siguiente ya se le vuelve a preguntar
     asyncio.run(ingesta.vuelta())
     assert guardados(con_confirmada) == esperados(cadena, definitivo=2)
 
@@ -284,6 +285,32 @@ def test_no_puede_haber_dos_ingestas_a_la_vez(
     con_confirmada.execute("SELECT pg_advisory_unlock(%s)", (directo.CERROJO,))
     asyncio.run(ingesta.vuelta())  # y al acabar lo suelta: la siguiente también funciona
     asyncio.run(ingesta.vuelta())
+
+
+@pytest.mark.parametrize("fallo", [RuntimeError("DefiLlama no contesta"), ValueError("raro")])
+def test_si_una_lectura_falla_se_espera_antes_de_repetirla(
+    crear: Callable[..., directo.Ingesta],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+    fallo: Exception,
+) -> None:
+    """Repetirla cada minuto gastaría las peticiones gratuitas. Y los eventos siguen entrando."""
+    intentos, ahora = [], [0.0]
+
+    def revisar(*_: object) -> list[object]:
+        intentos.append(ahora[0])
+        if len(intentos) == 1:
+            raise fallo
+        return []
+
+    monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", revisar)
+    ingesta = crear([[], [11]], NodoFalso(), lambda: ahora[0])
+    for _ in range(150):  # dos horas y media
+        asyncio.run(ingesta.vuelta())
+        ahora[0] += 60
+    assert intentos == [0, 3_600]
+    assert progreso.leer(con_confirmada, "eventos.morpho") == 1
+    assert progreso.leer(con_confirmada, progreso.REGLAS) == 1
 
 
 def test_al_nodo_solo_se_le_pregunta_de_vez_en_cuando(
