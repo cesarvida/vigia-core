@@ -8,6 +8,7 @@ from ayudas import nodo_falso, palabra, siempre
 from hypothesis import given
 from hypothesis import strategies as st
 
+from vigia import progreso
 from vigia.bd import Conexion
 from vigia.indexer import morpho
 from vigia.indexer import morpho_posiciones as P
@@ -152,3 +153,76 @@ def test_saldo_negativo_da_error(con: Conexion) -> None:
     insertar(con, "Repay", 1, onBehalf=ANA, assets=1, shares=1)
     with pytest.raises(ValueError, match="faltan eventos"):
         P.posiciones(con, 1)
+
+
+# -------------------------------------------------------------------- tablas de estado e historia
+
+
+def todo(con: Conexion, bloque: int) -> tuple[set[P.Posicion], dict[bytes, P.DeudaMercado]]:
+    return set(P.posiciones(con, bloque)), P.deudas(con, bloque)
+
+
+def historia_larga(con: Conexion) -> None:
+    """Con un redondeo que deja el total en -1 (bloque 8) y una posición que se cierra (9)."""
+    historia(con)
+    insertar(con, "Borrow", 7, onBehalf=LUIS, assets=100, shares=14)
+    insertar(con, "Repay", 8, onBehalf=ANA, assets=456, shares=50)  # debía 355 y Luis 100
+    insertar(con, "WithdrawCollateral", 9, onBehalf=ANA, assets=600)
+    insertar(con, "AccrueInterest", 10, interest=3, feeShares=0)
+    insertar(con, "Repay", 11, onBehalf=LUIS, assets=4, shares=14)  # total: 3 - 4 → 0, no -1
+    insertar(con, "Borrow", 12, onBehalf=LUIS, assets=20, shares=2)
+
+
+@pytest.mark.parametrize("estado", range(13))
+def test_con_estado_o_sin_el_sale_lo_mismo(con: Conexion, estado: int) -> None:
+    historia_larga(con)
+    esperado = [todo(con, b) for b in range(14)]  # sumando todos los eventos
+    P.avanzar(con, estado // 2)  # en dos veces, para probar que se acumula
+    P.avanzar(con, estado)
+    assert progreso.leer(con, P.ESTADO) == estado
+    assert [todo(con, b) for b in range(14)] == esperado
+
+
+def test_el_estado_parte_del_total_ya_corregido(con: Conexion) -> None:
+    """Si el redondeo deja el total en 0, lo que venga después se suma a 0 y no a -1."""
+    historia_larga(con)
+    P.avanzar(con, 11)
+    assert P.deudas(con, 11)[MERCADO] == P.DeudaMercado(0, 0)
+    assert P.deudas(con, 12)[MERCADO] == P.DeudaMercado(20, 2)
+
+
+def test_el_estado_solo_guarda_posiciones_abiertas_y_no_retrocede(con: Conexion) -> None:
+    historia_larga(con)
+    P.avanzar(con, 12)
+    assert con.execute("SELECT address FROM morpho.position_state").fetchall() == [(LUIS,)]
+    P.avanzar(con, 5)
+    assert progreso.leer(con, P.ESTADO) == 12
+    P.reiniciar(con)
+    assert progreso.leer(con, P.ESTADO) == progreso.SIN_EMPEZAR
+    assert con.execute("SELECT 1 FROM morpho.market_state").fetchall() == []
+
+
+def test_si_faltan_eventos_el_estado_no_avanza(con: Conexion) -> None:
+    insertar(con, "SupplyCollateral", 1, onBehalf=ANA, assets=10)
+    P.avanzar(con, 1)
+    insertar(con, "Repay", 2, onBehalf=ANA, assets=1, shares=1)
+    with pytest.raises(ValueError, match="faltan eventos"):
+        P.avanzar(con, 2)
+    assert progreso.leer(con, P.ESTADO) == 1
+
+
+@pytest.mark.parametrize("cortes", [[12], [0, 4, 8, 11, 12], list(range(14)), []])
+def test_historia_en_una_sola_lectura(con: Conexion, cortes: list[int]) -> None:
+    historia_larga(con)
+    vistos = []
+    for corte, saldos, totales in P.historia(con, cortes):
+        posiciones, deudas = todo(con, corte)
+        assert {P.Posicion(m, d, p, g) for (m, d), (p, g) in saldos.items()} == posiciones
+        assert totales == deudas
+        vistos.append(corte)
+    assert vistos == cortes
+
+
+def test_historia_con_los_cortes_desordenados_da_error(con: Conexion) -> None:
+    with pytest.raises(ValueError, match="en orden"):
+        next(P.historia(con, [5, 3]))

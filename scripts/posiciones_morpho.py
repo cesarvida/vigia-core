@@ -1,40 +1,38 @@
 """Reconstruye las posiciones de Morpho Blue en Base en un bloque.
 
-Uso (desde la raíz de vigia-core, con los eventos cargados hasta ese bloque):
-    uv run --env-file .env python scripts/posiciones_morpho.py <bloque>
+Uso (desde la raíz de vigia-core):
+    uv run --env-file .env python scripts/posiciones_morpho.py [bloque]
+
+Sin bloque, toma el último del que están todos los eventos. Tarda unos segundos; con uno anterior a
+los saldos ya sumados (los pone al día scripts/ingesta.py) hay que sumarlo todo, y son dos minutos.
 
 Comprueba que la deuda total de cada mercado coincide con la del contrato en ese bloque: si alguna
 no coincide, termina con error y no guarda nada. Guarda data/posiciones/morpho_<bloque>.parquet, con
 las cantidades como texto (enteros exactos en unidades mínimas).
 """
 
-import json
 import sys
 from collections import Counter
 from pathlib import Path
 
 import polars as pl
 
-from vigia import bd, config, fuentes
+from vigia import bd, config, fuentes, progreso
 from vigia.indexer import bloques
 from vigia.indexer import morpho_posiciones as P
 
-PROGRESO = Path("data/morpho_eventos/progreso.json")
-
 
 def main() -> None:
-    if len(sys.argv) != 2 or not sys.argv[1].isdecimal():
-        sys.exit("Indica el bloque")
-    bloque = int(sys.argv[1])
-    if bloque >= json.loads(PROGRESO.read_text(encoding="utf-8"))["siguiente_bloque"]:
-        sys.exit(f"Los eventos descargados no llegan al bloque {bloque:,}")
-    llamar = fuentes.nodo()
-    ts = bloques.lector_rpc(llamar)([bloque])[bloque]
-
+    if len(sys.argv) > 2 or not all(a.isdecimal() for a in sys.argv[1:]):
+        sys.exit("Uso: posiciones_morpho.py [bloque]")
     with bd.conectar(config.variable("DATABASE_URL")) as con:
-        if con.execute("SELECT 1 FROM morpho.position_changes LIMIT 1").fetchone() is None:
+        ultimo = progreso.leer(con, progreso.eventos("morpho"))
+        if ultimo == progreso.SIN_EMPEZAR:
             sys.exit("No hay eventos de Morpho en la base de datos")
-        print("Sumando los movimientos de cada usuario...", flush=True)
+        bloque = int(sys.argv[1]) if sys.argv[1:] else ultimo
+        if bloque > ultimo:
+            sys.exit(f"Los eventos guardados llegan hasta el bloque {ultimo:,}")
+        print(f"Bloque {bloque:,}. Sumando los movimientos de cada usuario...", flush=True)
         posiciones = P.posiciones(con, bloque)
         print("Sumando la deuda de cada mercado...", flush=True)
         deudas = P.deudas(con, bloque)
@@ -46,6 +44,8 @@ def main() -> None:
     if any(suma[m] != d.participaciones for m, d in deudas.items()):
         sys.exit("Las participaciones de los usuarios no suman las del mercado")
 
+    llamar = fuentes.nodo()
+    ts = bloques.lector_rpc(llamar)([bloque])[bloque]
     activos = [m for m, d in deudas.items() if d.participaciones]
     estados = P.leer_estados(llamar, activos, bloque)
     distintos = [m for m in activos if estados[m].deuda != deudas[m]]

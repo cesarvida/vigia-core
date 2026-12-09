@@ -73,13 +73,19 @@ def a_tabla(logs: Iterable[LogCrudo]) -> pl.DataFrame:
 def actualizar(con: Conexion) -> int:
     """Añade a la tabla ``markets`` los mercados de Morpho que falten. Devuelve cuántos añade.
 
+    Solo cuentan los eventos definitivos: uno reciente podría desaparecer.
     Los identificadores y direcciones se guardan como texto (0x...), igual que en el resto de las
     tablas de producto. LLTV y LIF, como enteros en WAD.
     """
     filas = con.execute(
         "SELECT id, loan_token, collateral_token, oracle, irm, lltv, block"
-        " FROM morpho.create_market ORDER BY block, log_index"
+        " FROM morpho.create_market AS c WHERE finalized AND NOT EXISTS ("
+        "  SELECT FROM markets AS m WHERE m.chain_id = c.chain_id AND m.protocol = 'morpho'"
+        "  AND m.market_id = '0x' || encode(c.id, 'hex'))"
+        " ORDER BY block, log_index"
     ).fetchall()
+    if not filas:
+        return 0
     valores = [
         (*("0x" + b.hex() for b in binarios), int(lltv), lif_wad(int(lltv)), bloque)
         for *binarios, lltv, bloque in filas

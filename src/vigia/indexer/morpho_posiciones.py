@@ -8,15 +8,20 @@ los intereses no cambian cuántas tiene, sino lo que vale cada una.
 Los intereses solo se apuntan cuando alguien usa el mercado. Para saber la deuda en un bloque
 cualquiera hay que añadir los que se han generado desde entonces (``interes_pendiente``).
 
+Sumar 26 millones de eventos tarda más de un minuto, así que los saldos ya sumados se guardan en las
+tablas ``morpho.position_state`` y ``morpho.market_state``. Solo incluyen bloques definitivos; los
+eventos posteriores se suman al consultar.
+
 Las operaciones y los redondeos son los de ``MathLib.sol``, ``SharesMathLib.sol`` y ``Morpho.sol``
 (etiqueta v1.0.0). Todo son enteros en unidades mínimas.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
-from vigia import multicall
+from vigia import bd, multicall, progreso
 from vigia.bd import Conexion
+from vigia.config import BASE
 from vigia.indexer import abi, morpho
 from vigia.indexer.eventos import palabras
 from vigia.indexer.mercados import WAD
@@ -28,6 +33,9 @@ PARTICIPACIONES_VIRTUALES = 10**6
 
 SIN_IRM = bytes(20)
 """Los mercados sin modelo de tipos (dirección cero) no cobran intereses."""
+
+ESTADO = "estado.morpho"
+"""Nombre, en la tabla ``progress``, del proceso que pone al día las tablas de estado."""
 
 MERCADO = abi.selector("market(bytes32)")
 TASA = abi.selector(
@@ -80,14 +88,95 @@ def interes_pendiente(deuda: int, tasa: int, segundos: int) -> int:
     return deuda * (primero + segundo + tercero) // WAD
 
 
+_POSICIONES = """
+SELECT id, address, sum(borrow_shares), sum(collateral)
+FROM (
+  SELECT id, address, borrow_shares, collateral FROM morpho.position_state
+  WHERE chain_id = %(red)s AND %(desde)s >= 0
+  UNION ALL
+  SELECT id, address, borrow_shares, collateral FROM morpho.position_changes
+  WHERE block > %(desde)s AND block <= %(hasta)s) AS m
+GROUP BY id, address
+HAVING sum(borrow_shares) <> 0 OR sum(collateral) <> 0
+"""
+
+# El estado guardado cuenta como si fuera el primer movimiento.
+_DEUDAS = """
+SELECT id, sum(borrow_assets) - least(0, min(acumulado)), sum(borrow_shares)
+FROM (
+  SELECT id, borrow_assets, borrow_shares,
+         sum(borrow_assets) OVER (PARTITION BY id ORDER BY block, log_index) AS acumulado
+  FROM (
+    SELECT id, -1 AS block, -1 AS log_index, borrow_assets, borrow_shares FROM morpho.market_state
+    WHERE chain_id = %(red)s AND %(desde)s >= 0
+    UNION ALL
+    SELECT id, block, log_index, borrow_assets, borrow_shares FROM morpho.debt_changes
+    WHERE block > %(desde)s AND block <= %(hasta)s) AS movimientos) AS m
+GROUP BY id
+"""
+
+_SUMAR_POSICIONES = """
+INSERT INTO morpho.position_state AS s (chain_id, id, address, borrow_shares, collateral)
+SELECT %(red)s, id, address, sum(borrow_shares), sum(collateral) FROM morpho.position_changes
+WHERE block > %(desde)s AND block <= %(hasta)s
+GROUP BY id, address
+ON CONFLICT (chain_id, id, address) DO UPDATE SET
+  borrow_shares = s.borrow_shares + EXCLUDED.borrow_shares,
+  collateral = s.collateral + EXCLUDED.collateral
+"""
+
+_SUMAR_DEUDAS = f"""
+INSERT INTO morpho.market_state AS s (chain_id, id, borrow_assets, borrow_shares)
+SELECT %(red)s, d.* FROM ({_DEUDAS}) AS d
+ON CONFLICT (chain_id, id) DO UPDATE SET
+  borrow_assets = EXCLUDED.borrow_assets, borrow_shares = EXCLUDED.borrow_shares
+WHERE (s.borrow_assets, s.borrow_shares) <> (EXCLUDED.borrow_assets, EXCLUDED.borrow_shares)
+"""
+
+
+def _tramo(con: Conexion, hasta: int) -> dict[str, int]:
+    """Eventos que hay que sumar para llegar a ``hasta``.
+
+    Desde las tablas de estado o, si ya lo han pasado, desde el principio (tarda un minuto largo).
+    """
+    estado = progreso.leer(con, ESTADO)
+    desde = estado if estado <= hasta else progreso.SIN_EMPEZAR
+    return {"red": BASE, "desde": desde, "hasta": hasta}
+
+
+def avanzar(con: Conexion, hasta: int) -> None:
+    """Pone las tablas de estado al día hasta ``hasta``, que tiene que ser un bloque definitivo."""
+    with con.transaction():
+        # Si otro programa está haciendo lo mismo, espera a que acabe. Leer sí se puede.
+        con.execute("LOCK TABLE morpho.position_state IN SHARE ROW EXCLUSIVE MODE")
+        if progreso.leer(con, ESTADO) >= hasta:
+            return
+        tramo = _tramo(con, hasta)
+        if tramo["desde"] == progreso.SIN_EMPEZAR:
+            reiniciar(con)  # por si quedara algo de otra vez
+        con.execute(_SUMAR_POSICIONES, tramo)
+        con.execute(_SUMAR_DEUDAS.encode(), tramo)
+        con.execute("DELETE FROM morpho.position_state WHERE borrow_shares = 0 AND collateral = 0")
+        negativa = con.execute(
+            "SELECT 1 FROM morpho.position_state WHERE borrow_shares < 0 OR collateral < 0 LIMIT 1"
+        ).fetchone()
+        if negativa:
+            raise ValueError("Hay posiciones con saldo negativo: faltan eventos")
+        progreso.anotar(con, ESTADO, hasta)
+
+
+def reiniciar(con: Conexion) -> None:
+    """Vacía las tablas de estado, para calcularlas desde el principio."""
+    with con.transaction():
+        con.execute("DELETE FROM morpho.position_state WHERE chain_id = %s", (BASE,))
+        con.execute("DELETE FROM morpho.market_state WHERE chain_id = %s", (BASE,))
+        progreso.borrar(con, ESTADO)
+
+
 def posiciones(con: Conexion, bloque: int) -> list[Posicion]:
     """Posiciones con deuda o garantía al final de ``bloque``."""
-    filas = con.execute(
-        "SELECT id, address, sum(borrow_shares), sum(collateral) FROM morpho.position_changes"
-        " WHERE block <= %s GROUP BY id, address"
-        " HAVING sum(borrow_shares) <> 0 OR sum(collateral) <> 0",
-        (bloque,),
-    )
+    with bd.mismo_instante(con):
+        filas = con.execute(_POSICIONES, _tramo(con, bloque)).fetchall()
     lista = [Posicion(bytes(m), bytes(d), int(p), int(g)) for m, d, p, g in filas]
     if any(p.participaciones < 0 or p.garantia < 0 for p in lista):
         raise ValueError("Hay posiciones con saldo negativo: faltan eventos")
@@ -100,15 +189,68 @@ def deudas(con: Conexion, bloque: int) -> dict[bytes, DeudaMercado]:
     Al devolver un préstamo, el redondeo puede dejar el total en -1. El contrato lo corrige a 0, y
     ese ajuste no sale en ningún evento. Equivale a sumarle lo más bajo que cae el total acumulado.
     """
-    filas = con.execute(
-        "SELECT id, sum(borrow_assets) - least(0, min(acumulado)), sum(borrow_shares)"
-        " FROM (SELECT id, borrow_assets, borrow_shares,"
-        "  sum(borrow_assets) OVER (PARTITION BY id ORDER BY block, log_index) AS acumulado"
-        "  FROM morpho.debt_changes WHERE block <= %s) AS m"
-        " GROUP BY id",
-        (bloque,),
-    )
+    with bd.mismo_instante(con):
+        filas = con.execute(_DEUDAS, _tramo(con, bloque)).fetchall()
     return {bytes(m): DeudaMercado(int(a), int(p)) for m, a, p in filas}
+
+
+Saldos = dict[tuple[bytes, bytes], tuple[int, int]]
+"""(mercado, dirección) → (participaciones de deuda, garantía)."""
+
+
+def historia(
+    con: Conexion, cortes: Sequence[int]
+) -> Iterator[tuple[int, Saldos, dict[bytes, DeudaMercado]]]:
+    """Saldos y deudas al final de cada bloque de ``cortes``, leyendo los eventos una sola vez.
+
+    Para muchas fotos del pasado: pedirlas una a una obligaría a sumarlo todo en cada foto. Los
+    diccionarios se reutilizan entre un corte y el siguiente: no hay que guardarlos ni cambiarlos.
+    """
+    if not cortes:
+        return
+    if list(cortes) != sorted(set(cortes)):
+        raise ValueError("Los cortes tienen que ir en orden y sin repetir")
+    # Tramo 0: hasta el primer corte; tramo 1: desde ahí hasta el segundo...
+    params = {"limites": [c + 1 for c in cortes], "ultimo": cortes[-1]}
+    with bd.mismo_instante(con):
+        por_usuario = con.execute(
+            "SELECT width_bucket(block, %(limites)s::bigint[]) AS tramo, id, address,"
+            " sum(borrow_shares), sum(collateral)"
+            " FROM morpho.position_changes WHERE block <= %(ultimo)s"
+            " GROUP BY tramo, id, address ORDER BY tramo",
+            params,
+        ).fetchall()
+        por_mercado = con.execute(
+            "SELECT tramo, id, sum(borrow_assets), min(acumulado), sum(borrow_shares) FROM ("
+            " SELECT tramo, id, borrow_assets, borrow_shares, sum(borrow_assets)"
+            "  OVER (PARTITION BY tramo, id ORDER BY block, log_index) AS acumulado"
+            " FROM (SELECT *, width_bucket(block, %(limites)s::bigint[]) AS tramo"
+            "  FROM morpho.debt_changes WHERE block <= %(ultimo)s) AS c) AS m"
+            " GROUP BY tramo, id ORDER BY tramo",
+            params,
+        ).fetchall()
+    saldos: Saldos = {}
+    totales: dict[bytes, DeudaMercado] = {}
+    usuarios, mercados = iter(por_usuario), iter(por_mercado)
+    usuario, mercado = next(usuarios, None), next(mercados, None)
+    for tramo, corte in enumerate(cortes):
+        while usuario and usuario[0] == tramo:
+            clave = bytes(usuario[1]), bytes(usuario[2])
+            p, g = saldos.pop(clave, (0, 0))
+            p, g = p + int(usuario[3]), g + int(usuario[4])
+            if p < 0 or g < 0:
+                raise ValueError("Hay posiciones con saldo negativo: faltan eventos")
+            if p or g:
+                saldos[clave] = p, g
+            usuario = next(usuarios, None)
+        while mercado and mercado[0] == tramo:
+            m = bytes(mercado[1])
+            antes = totales.get(m, DeudaMercado(0, 0))
+            suma, minimo, p = map(int, mercado[2:])
+            activos = antes.activos + suma - min(0, antes.activos + minimo)
+            totales[m] = DeudaMercado(activos, antes.participaciones + p)
+            mercado = next(mercados, None)
+        yield corte, saldos, totales
 
 
 def leer_estados(

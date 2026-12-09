@@ -168,6 +168,8 @@ def test_actualizar_mercados(con: Conexion) -> None:
     evento = morpho.ABI["CreateMarket"]
     valores = valores_de_prueba(evento) | {"lltv": 860_000_000_000_000_000}
     insertar(con, evento, valores)
+    assert mercados.actualizar(con) == 0  # todavía es provisional: podría desaparecer
+    con.execute("UPDATE events_raw SET finalized = true")
     assert mercados.actualizar(con) == 1
     assert mercados.actualizar(con) == 0  # repetir no cambia nada
     fila = con.execute(

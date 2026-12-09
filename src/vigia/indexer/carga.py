@@ -1,6 +1,6 @@
-"""Carga en PostgreSQL (tabla ``events_raw``) de los Parquet que descarga ``masiva``.
+"""Guardar eventos en PostgreSQL (tabla ``events_raw``).
 
-Cada archivo se carga en una sola transacción, todo o nada:
+Los Parquet que descarga ``masiva`` se cargan archivo a archivo, cada uno en una transacción:
 1. ``COPY`` de las filas a una tabla temporal (mucho más rápido que un INSERT por fila).
 2. ``INSERT ... ON CONFLICT DO NOTHING`` a ``events_raw``: un evento que ya estaba se ignora.
 3. Se anota el archivo en ``ingest_files``, para saltarlo la próxima vez.
@@ -13,10 +13,12 @@ from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from vigia.bd import Conexion
 from vigia.config import BASE
+from vigia.indexer import masiva
 
 # Columna del Parquet → tipo en PostgreSQL. COPY binario no convierte tipos: hay que decirlos.
 _COLUMNAS = {
@@ -33,7 +35,7 @@ _COLUMNAS = {
 }
 
 _CREAR_TEMPORAL = """
-CREATE TEMP TABLE carga (
+CREATE TEMP TABLE IF NOT EXISTS carga (
   block int8, ts int8, log_index int4, tx_hash bytea, address bytea,
   topic0 bytea, topic1 bytea, topic2 bytea, topic3 bytea, data bytea
 ) ON COMMIT DROP
@@ -45,10 +47,10 @@ FROM STDIN (FORMAT BINARY)
 """
 
 _INSERTAR = """
-INSERT INTO events_raw
-  (block, ts, log_index, finalized, tx_hash, address, topic0, topic1, topic2, topic3, data)
-SELECT block, to_timestamp(ts), log_index, true, tx_hash, address,
-       topic0, topic1, topic2, topic3, data
+INSERT INTO events_raw (chain_id, block, ts, log_index, finalized, tx_hash, address,
+  topic0, topic1, topic2, topic3, data)
+SELECT %s, block, to_timestamp(ts), log_index, block <= %s, tx_hash, address,
+  topic0, topic1, topic2, topic3, data
 FROM carga
 ON CONFLICT (tx_hash, log_index) DO NOTHING
 """
@@ -65,23 +67,44 @@ def pendientes(con: Conexion, fuente: str, carpeta: Path) -> list[Path]:
     return [r for r in sorted(carpeta.glob("eventos_*.parquet")) if r.name not in hechos]
 
 
-def cargar_archivo(con: Conexion, fuente: str, ruta: Path) -> tuple[int, int]:
-    """Carga un Parquet. Devuelve (filas del archivo, filas nuevas insertadas).
+def insertar(con: Conexion, eventos: pa.Table, definitivo: int) -> int:
+    """Inserta una tabla con ``masiva.ESQUEMA``. Devuelve cuántos eventos no estaban.
 
-    Las filas se marcan como ``finalized``: el histórico solo contiene bloques definitivos.
+    Los de bloques posteriores a ``definitivo`` quedan como provisionales.
     """
-    tabla = pq.read_table(ruta, columns=list(_COLUMNAS))
     with con.transaction(), con.cursor() as cur:
         cur.execute(_CREAR_TEMPORAL)
+        cur.execute("TRUNCATE carga")
         with cur.copy(_COPIAR) as copia:
             copia.set_types(list(_COLUMNAS.values()))
-            for lote in tabla.to_batches(max_chunksize=10_000):
+            for lote in eventos.select(list(_COLUMNAS)).to_batches(max_chunksize=10_000):
                 columnas = [columna.to_pylist() for columna in lote.columns]
                 for fila in zip(*columnas, strict=True):
                     copia.write_row(fila)
-        cur.execute(_INSERTAR)
-        insertadas = cur.rowcount
-        cur.execute(_ANOTAR, (fuente, ruta.name, tabla.num_rows, insertadas))
+        cur.execute(_INSERTAR, (BASE, definitivo))
+        return cur.rowcount
+
+
+def borrar_provisionales(con: Conexion, desde: int, hasta: int | None = None) -> None:
+    """Borra los eventos provisionales de esos bloques (incluidos). No toca los definitivos."""
+    con.execute(
+        "DELETE FROM events_raw WHERE NOT finalized AND chain_id = %s AND block >= %s"
+        " AND block <= coalesce(%s, block)",
+        (BASE, desde, hasta),
+    )
+
+
+def cargar_archivo(con: Conexion, fuente: str, ruta: Path) -> tuple[int, int]:
+    """Carga un Parquet. Devuelve (filas del archivo, filas nuevas insertadas).
+
+    El histórico solo contiene bloques definitivos: sustituye a lo provisional que hubiera.
+    """
+    desde, hasta = masiva.rango(ruta)
+    tabla = pq.read_table(ruta, columns=list(_COLUMNAS))
+    with con.transaction():
+        borrar_provisionales(con, desde, hasta)
+        insertadas = insertar(con, tabla, definitivo=hasta)
+        con.execute(_ANOTAR, (fuente, ruta.name, tabla.num_rows, insertadas))
     return tabla.num_rows, insertadas
 
 

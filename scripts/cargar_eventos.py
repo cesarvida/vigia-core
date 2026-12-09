@@ -14,8 +14,8 @@ import sys
 import time
 from pathlib import Path
 
-from vigia import bd, config
-from vigia.indexer import carga, masiva, mercados
+from vigia import bd, config, progreso
+from vigia.indexer import carga, masiva, mercados, morpho_posiciones
 from vigia.indexer.protocolos import PROTOCOLOS
 
 log = logging.getLogger("carga")
@@ -37,18 +37,31 @@ def main() -> None:
         log.info("Archivos por cargar: %s", len(pendientes))
         inicio, total = time.monotonic(), 0
         for i, ruta in enumerate(pendientes, 1):
-            filas, nuevas = carga.cargar_archivo(con, protocolo.nombre, ruta)
+            with con.transaction():
+                filas, nuevas = carga.cargar_archivo(con, protocolo.nombre, ruta)
+                estado = progreso.leer(con, morpho_posiciones.ESTADO)
+                antiguas = (
+                    protocolo.nombre == "morpho" and nuevas and masiva.rango(ruta)[0] <= estado
+                )
+                if antiguas:
+                    morpho_posiciones.reiniciar(con)
             total += filas
             ritmo = total / (time.monotonic() - inicio)
             log.info("%s/%s %s: %s filas, %s nuevas (%.0f filas/s)", i, len(pendientes), ruta.name,
                      f"{filas:,}", f"{nuevas:,}", ritmo)  # fmt: skip
+            if antiguas:
+                log.warning("Faltaban eventos antiguos: los saldos se calcularán otra vez")
+        hasta = masiva.rango(archivos[-1])[1]
+        proceso = progreso.eventos(protocolo.nombre)
+        if hasta > progreso.leer(con, proceso):
+            progreso.anotar(con, proceso, hasta)
         if protocolo.nombre == "morpho":
             log.info("Mercados nuevos: %s", mercados.actualizar(con))
 
         log.info("Contando eventos...")
         en_parquet = masiva.contar(archivos)
         contratos = {contrato for contrato, _ in en_parquet}
-        en_bd = carga.contar(con, contratos, masiva.rango(archivos[-1])[1])
+        en_bd = carga.contar(con, contratos, hasta)
 
     print(f"{'':<56} {'base de datos':>14} {'Parquet':>14}")
     for clave in sorted(en_bd | en_parquet, key=lambda c: -en_parquet[c]):

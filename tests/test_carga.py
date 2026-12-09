@@ -108,6 +108,17 @@ def test_cada_archivo_queda_confirmado(con: Conexion, url_bd: str, tmp_path: Pat
         assert contar(otra) == 10
 
 
+def test_el_historico_sustituye_a_lo_provisional(con: Conexion, tmp_path: Path) -> None:
+    ruta = escribir(tmp_path, 10, 19)
+    provisional = pq.read_table(escribir(tmp_path, 8, 21))
+    otra_tx = [b"\xee" * 31 + bytes([i]) for i in range(14)]  # una rama que la red descartó
+    columna = provisional.schema.get_field_index("tx_hash")
+    carga.insertar(con, provisional.set_column(columna, "tx_hash", pa.array(otra_tx)), definitivo=0)
+    carga.cargar_archivo(con, "morpho", ruta)
+    filas = con.execute("SELECT block, finalized FROM events_raw ORDER BY block").fetchall()
+    assert filas == [(b, 10 <= b <= 19) for b in range(8, 22)]
+
+
 def test_contar(con: Conexion, tmp_path: Path) -> None:
     carga.cargar_archivo(con, "morpho", escribir(tmp_path, 0, 49))
     otro = b"\xaa" * 20

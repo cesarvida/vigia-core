@@ -1,0 +1,137 @@
+"""Ingesta en directo: mantiene la base de datos al día preguntando a HyperSync cada poco.
+
+Los bloques más recientes aún pueden cambiar: si dos nodos crean a la vez bloques distintos, la red
+acaba descartando uno (una «reorganización»). Base los da por definitivos a los 15-20 minutos. Por
+eso los eventos se guardan de dos maneras:
+- Los de bloques definitivos, con ``finalized = true``: no se vuelven a tocar.
+- Los demás son provisionales. En cada vuelta se borran y se descargan otra vez, así que cualquier
+  reorganización queda corregida a la vuelta siguiente.
+
+Cada página se guarda en una sola transacción: borrar lo provisional, insertar lo nuevo y anotar
+hasta dónde se ha llegado. Si el programa se corta, al arrancar sigue por ahí.
+"""
+
+import logging
+import math
+import time
+from collections.abc import Callable, Sequence
+
+import pyarrow as pa
+
+from vigia import bd, progreso
+from vigia.bd import Conexion
+from vigia.indexer import aave_reservas, bloques, carga, masiva, mercados, morpho_posiciones
+from vigia.indexer.masiva import ClienteArrow, Filtro
+from vigia.indexer.protocolos import PROTOCOLOS
+from vigia.rpc import LlamarLote
+
+log = logging.getLogger(__name__)
+
+PROCESOS = [progreso.eventos(nombre) for nombre in PROTOCOLOS]
+
+CADA_DEFINITIVO = 5 * 60
+"""Segundos entre preguntas por el último bloque definitivo y por los contratos que hay que seguir.
+
+Tiene que ser menos de lo que tarda un bloque en ser definitivo. Así, si Aave añade un activo, su
+contrato entra en la lista antes de que sean definitivos sus primeros eventos."""
+
+CADA_REGLAS = 60 * 60
+"""Segundos entre lecturas de las reglas de riesgo de Aave."""
+
+
+def _guardar(con: Conexion, eventos: pa.Table, desde: int, hasta: int, definitivo: int) -> None:
+    """Guarda los eventos de los bloques ``desde`` a ``hasta``: todo o nada."""
+    with con.transaction():
+        carga.borrar_provisionales(con, desde)
+        if eventos.num_rows:
+            carga.insertar(con, eventos, definitivo)
+        completo = min(hasta, definitivo)
+        for proceso in PROCESOS:
+            if completo > progreso.leer(con, proceso):
+                progreso.anotar(con, proceso, completo)
+
+
+async def actualizar(
+    con: Conexion, cliente: ClienteArrow, filtro: Filtro, definitivo: int, max_logs: int = 20_000
+) -> tuple[int, int]:
+    """Descarga lo que falte hasta el último bloque. Devuelve (último bloque, eventos leídos)."""
+    bloque = min(progreso.leer(con, p) for p in PROCESOS) + 1
+    if bloque == 0:
+        raise RuntimeError("Falta el histórico: ejecuta antes descargar_eventos y cargar_eventos")
+    leidos = 0
+    while True:
+        resp = await cliente.get_arrow(masiva.consulta(filtro, bloque, None, max_logs))
+        if resp.next_block <= bloque:  # HyperSync todavía no tiene ese bloque
+            break
+        eventos = masiva.normalizar(resp.data.logs, resp.data.blocks)
+        _guardar(con, eventos, bloque, resp.next_block - 1, definitivo)
+        leidos += eventos.num_rows
+        bloque = resp.next_block
+        if resp.archive_height is None or bloque > resp.archive_height:
+            break
+    return bloque - 1, leidos
+
+
+class Ingesta:
+    """Cada ``vuelta`` trae los eventos nuevos y, de vez en cuando, lo que cambia menos."""
+
+    def __init__(
+        self,
+        url_bd: str,
+        cliente: ClienteArrow,
+        llamar: LlamarLote,
+        reloj: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.url_bd = url_bd
+        self.cliente = cliente
+        self.llamar = llamar
+        self.reloj = reloj
+        self.definitivo = -1
+        self.filtro: dict[tuple[str, ...], Sequence[str]] = {}
+        self._ultima_vez: dict[str, float] = {}
+
+    async def vuelta(self) -> None:
+        self._de_vez_en_cuando("bloque definitivo", CADA_DEFINITIVO, self._leer_definitivo)
+        if not self.filtro:
+            raise RuntimeError("No se sabe qué contratos seguir: el nodo no contesta")
+        inicio = self.reloj()
+        # Una conexión por vuelta: si la base de datos se reinicia, la siguiente funciona.
+        with bd.conectar(self.url_bd) as con:
+            hasta, leidos = await actualizar(con, self.cliente, self.filtro, self.definitivo)
+            nuevos = mercados.actualizar(con)
+            morpho_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("morpho")))
+            log.info(
+                "Bloque %s (definitivo: %s), %s eventos, %s mercados nuevos, %.1f s",
+                *(f"{hasta:,}", f"{self.definitivo:,}", leidos, nuevos, self.reloj() - inicio),
+            )
+            self._de_vez_en_cuando("reglas de Aave", CADA_REGLAS, lambda: self._leer_reglas(con))
+
+    def _de_vez_en_cuando(self, nombre: str, segundos: float, leer: Callable[[], None]) -> None:
+        """Lee algo del nodo, si toca. Si el nodo falla, se vuelve a probar en la vuelta siguiente.
+
+        Mientras tanto vale lo que se leyó la última vez.
+        """
+        if self.reloj() - self._ultima_vez.get(nombre, -math.inf) < segundos:
+            return
+        try:
+            leer()
+        except RuntimeError as e:
+            log.warning("No se ha podido leer: %s. %s", nombre, e)
+        else:
+            self._ultima_vez[nombre] = self.reloj()
+
+    def _leer_definitivo(self) -> None:
+        definitivo, _ = bloques.ultimo_definitivo(self.llamar)
+        # Los contratos, después del bloque: así no falta ninguno de los que existían entonces.
+        filtros = [p.filtro(self.llamar) for p in PROTOCOLOS.values()]
+        self.filtro = {contratos: t for f in filtros for contratos, t in f.items()}
+        self.definitivo = definitivo
+
+    def _leer_reglas(self, con: Conexion) -> None:
+        bloque, ts = bloques.ultimo_definitivo(self.llamar)
+        reservas = aave_reservas.leer_reservas(self.llamar, bloque)
+        emodes = aave_reservas.leer_emodes(self.llamar, bloque)
+        cambios = aave_reservas.guardar(con, reservas, bloque, ts)
+        cambios += aave_reservas.guardar(con, emodes, bloque, ts)
+        if cambios:
+            log.info("Aave ha cambiado %s reglas de riesgo", cambios)

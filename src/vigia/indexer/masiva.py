@@ -63,9 +63,26 @@ class ClienteArrow(Protocol):
     async def get_arrow(self, query: hypersync.Query) -> Any: ...
 
 
-def normalizar(logs: pa.Table, bloques: pa.Table) -> pa.Table:
-    """Página de HyperSync → tabla con ``ESQUEMA`` y la hora de cada evento."""
-    if logs.num_rows == 0:
+def consulta(filtro: Filtro, desde: int, hasta: int | None, max_logs: int) -> hypersync.Query:
+    """Petición de una página de eventos, de ``desde`` a ``hasta`` (incluido) o hasta el último."""
+    return hypersync.Query(
+        from_block=desde,
+        to_block=None if hasta is None else hasta + 1,  # en HyperSync no se incluye
+        logs=[
+            hypersync.LogSelection(address=list(contratos), topics=[list(topics0)])
+            for contratos, topics0 in filtro.items()
+        ],
+        field_selection=_CAMPOS,
+        max_num_logs=max_logs,
+    )
+
+
+def normalizar(logs: pa.Table | None, bloques: pa.Table | None) -> pa.Table:
+    """Página de HyperSync → tabla con ``ESQUEMA`` y la hora de cada evento.
+
+    Si en la página no hay ningún evento, HyperSync da None en lugar de las tablas.
+    """
+    if logs is None or bloques is None or logs.num_rows == 0:
         return ESQUEMA.empty_table()
     horas = {
         n: int.from_bytes(t, "big")
@@ -173,14 +190,9 @@ async def descargar_a_parquet(
     progreso.guardar()
     for a_medias in carpeta.glob("*.tmp"):
         a_medias.unlink()
-    fin = hasta + 1  # to_block es exclusivo en HyperSync
+    fin = hasta + 1
     if fin <= progreso.siguiente:  # ya está descargado: el progreso nunca retrocede
         return progreso.filas
-    selecciones = [
-        hypersync.LogSelection(address=list(contratos), topics=[list(topics0)])
-        for contratos, topics0 in filtro.items()
-    ]
-
     buffer: list[pa.Table] = []
     en_memoria = 0
     bloque = progreso.siguiente
@@ -201,14 +213,7 @@ async def descargar_a_parquet(
         buffer, en_memoria, inicio_archivo = [], 0, hasta_bloque
 
     while bloque < fin:
-        consulta = hypersync.Query(
-            from_block=bloque,
-            to_block=fin,
-            logs=selecciones,
-            field_selection=_CAMPOS,
-            max_num_logs=max_logs,
-        )
-        resp = await cliente.get_arrow(consulta)
+        resp = await cliente.get_arrow(consulta(filtro, bloque, hasta, max_logs))
         if resp.next_block <= bloque:
             raise RuntimeError(f"HyperSync no avanzó desde el bloque {bloque}")
         pagina = normalizar(resp.data.logs, resp.data.blocks)
