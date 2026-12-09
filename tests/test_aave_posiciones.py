@@ -11,6 +11,7 @@ from vigia import progreso
 from vigia.bd import Conexion
 from vigia.indexer import aave
 from vigia.indexer import aave_posiciones as P
+from vigia.indexer.aave_reservas import EMode, Reserva
 
 RAY = P.RAY
 ACTIVO = b"\xaa" * 20
@@ -367,12 +368,40 @@ def test_reglas_y_umbral_con_emode(con: Conexion) -> None:
     con_reserva(con)  # umbral propio: 0
     emode(con, 1, 9_000)
     emode(con, 2, 9_500, retirada=True)
-    reglas = P.reglas(con)
+    reglas = P.reglas(con, 5)
+    assert reglas is not None
     assert reglas.decimales == {ACTIVO: 18}
     assert reglas.umbral(ACTIVO, 0) == 0
     assert reglas.umbral(ACTIVO, 1) == 9_000  # es garantía de la categoría 1
     assert reglas.umbral(ACTIVO, 2) == 0  # retirada
     assert reglas.umbral(ACTIVO, 7) == 0  # no existe
+
+
+def test_sin_reglas_tan_antiguas(con: Conexion) -> None:
+    """Las reglas guardadas valen desde su bloque: antes, no se sabe (las da el contrato)."""
+    con.execute(
+        "INSERT INTO aave.reserves (asset, block, ts, reserve_id, symbol, a_token, debt_token,"
+        " decimals, ltv, liquidation_threshold, liquidation_bonus, liquidation_protocol_fee,"
+        " reserve_factor, borrow_cap, supply_cap, active, frozen, paused, borrowing_enabled,"
+        " flashloan_enabled) VALUES (%s, 100, now(), 0, 'PRU', '0x', '0x', 6, 0, 8000, 0, 0, 0,"
+        " 0, 0, true, false, false, true, true)",
+        ("0x" + ACTIVO.hex(),),
+    )
+    assert P.reglas(con, 99) is None
+    reglas = P.reglas(con, 100)
+    assert reglas is not None
+    assert reglas.umbral(ACTIVO, 0) == 8_000
+
+
+def test_reglas_leidas_del_contrato() -> None:
+    reserva = Reserva(
+        "0x" + ACTIVO.hex(), 0, "PRU", "0x", "0x", 6, 0, 8_000, 0, 0, 0, 0, 0,
+        True, False, False, True, True,
+    )  # fmt: skip
+    categoria = EMode(1, "PRU", 0, 9_000, 0, False, ("0x" + ACTIVO.hex(),), (), ())
+    reglas = P.reglas_de([reserva], [categoria])
+    assert reglas.decimales == {ACTIVO: 6}
+    assert (reglas.umbral(ACTIVO, 0), reglas.umbral(ACTIVO, 1)) == (8_000, 9_000)
 
 
 # ------------------------------------------------------------------------------------ el contrato

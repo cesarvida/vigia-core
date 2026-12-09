@@ -7,7 +7,8 @@ Sin bloque, toma el último del que están todos los eventos de los dos protocol
 100 posiciones con deuda de Morpho Blue (en mercados de fiar) y 100 cuentas con deuda de Aave V3:
 
 - Aave: el HF de Vigía (saldos, garantías y e-Mode reconstruidos, reglas guardadas y precios de su
-  oráculo) frente al que da el contrato, ``getUserAccountData``.
+  oráculo) frente al que da el contrato, ``getUserAccountData``. Las reglas guardadas empiezan en
+  diciembre de 2026: para un bloque anterior se leen del contrato en ese bloque.
 - Morpho no da el HF, así que se calcula de las dos maneras con la misma fórmula: con la posición
   reconstruida y con la que guarda el contrato (``position`` y ``market``). El precio del oráculo,
   el LLTV y los intereses pendientes se leen una vez y valen para los dos.
@@ -24,7 +25,7 @@ import polars as pl
 
 from vigia import bd, config, fuentes, progreso
 from vigia.indexer import aave_posiciones as AP
-from vigia.indexer import bloques, fiabilidad
+from vigia.indexer import aave_reservas, bloques, fiabilidad
 from vigia.indexer import morpho_posiciones as MP
 from vigia.risk import salud
 
@@ -67,7 +68,7 @@ def main() -> None:
             )
         }
         aave = AP.posiciones(con, bloque)
-        reglas = AP.reglas(con)
+        reglas = AP.reglas(con, bloque)
 
     azar = random.Random(bloque)
     llamar = fuentes.nodo()
@@ -103,7 +104,11 @@ def main() -> None:
         por_usuario[q.direccion].append(q)
     deudores = sorted(u for u, lista in por_usuario.items() if any(q.deuda for q in lista))
     usuarios = azar.sample(deudores, min(MUESTRA, len(deudores)))
-    activos = sorted(reglas.umbrales)
+    if reglas is None:
+        print("Las reglas de Aave guardadas son posteriores: se leen del contrato en ese bloque")
+        reservas = aave_reservas.leer_reservas(llamar, bloque)
+        reglas = AP.reglas_de(reservas, aave_reservas.leer_emodes(llamar, bloque))
+    activos = sorted({q.activo for u in usuarios for q in por_usuario[u]})
     precios_aave = AP.leer_precios(llamar, activos, bloque)
     indices = AP.leer_indices(llamar, activos, bloque)
     for u, cadena in zip(usuarios, AP.leer_salud(llamar, usuarios, bloque), strict=True):

@@ -61,8 +61,11 @@ ATOKEN = "0x" + "a1" * 20
 DEUDA = "0x" + "d1" * 20
 
 
-def pool(decimales_token: int) -> LlamarLote:
-    """Aave con un activo (cbBTC), otro retirado y un e-Mode; responde según la función."""
+def pool(decimales_token: int, v3_5: bool = False) -> LlamarLote:
+    """Aave con un activo (cbBTC), otro retirado y un e-Mode; responde según la función.
+
+    Con ``v3_5``, como el Pool de esa versión: sin las dos funciones de e-Mode que llegaron después.
+    """
     fijas = {
         "getReservesCount()": palabra(2),
         "getConfiguration(address)": palabra(CBBTC),
@@ -78,8 +81,11 @@ def pool(decimales_token: int) -> LlamarLote:
     por_selector[tokens.SELECTOR_SYMBOL] = texto_abi("cbBTC")
     por_selector[tokens.SELECTOR_DECIMALS] = "0x" + palabra(decimales_token)
     por_selector[tokens.SELECTOR_TOTAL_SUPPLY] = "0x" + palabra(10**15)
+    if v3_5:
+        del por_selector[abi.selector("getIsEModeCategoryIsolated(uint8)")]
+        del por_selector[abi.selector("getEModeCategoryLtvzeroBitmap(uint8)")]
 
-    def responder(_contrato: str, datos: str) -> str:
+    def responder(_contrato: str, datos: str) -> str | None:
         funcion, argumento = datos[:10], int(datos[10:] or "0", 16)
         if funcion == abi.selector("getReserveAddressById(uint16)"):
             return "0x" + palabra(ACTIVO if argumento == 0 else 0)
@@ -87,7 +93,7 @@ def pool(decimales_token: int) -> LlamarLote:
             return "0x" + "".join(
                 map(palabra, (8200, 8500, 10400) if argumento == 7 else (0, 0, 0))
             )
-        return por_selector[funcion]
+        return por_selector.get(funcion)  # una función que no existe: el contrato falla
 
     return nodo_falso(responder)
 
@@ -100,6 +106,13 @@ def test_leer_reservas_y_emodes() -> None:
     [emode] = R.leer_emodes(llamar, 1)
     assert (emode.category, emode.liquidation_threshold, emode.isolated) == (7, 8500, True)
     assert (emode.collateral, emode.borrowable) == ((ACTIVO,), ())
+
+
+def test_emodes_de_la_v3_5() -> None:
+    """Sin las funciones de categoría aislada y de LTV cero: ni aislada ni activos con LTV cero."""
+    [emode] = R.leer_emodes(pool(decimales_token=8, v3_5=True), 1)
+    assert (emode.liquidation_threshold, emode.isolated, emode.ltvzero) == (8500, False, ())
+    assert emode.collateral == (ACTIVO,)
 
 
 def test_contrastar_con_aave() -> None:

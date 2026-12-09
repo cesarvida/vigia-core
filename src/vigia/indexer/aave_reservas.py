@@ -142,6 +142,11 @@ def leer_reservas(llamar: LlamarLote, bloque: int) -> list[Reserva]:
     return resultado
 
 
+def _entero(respuesta: str | None) -> int:
+    """Respuesta de un contrato como número; 0 si no respondió."""
+    return int(respuesta, 16) if respuesta and respuesta != "0x" else 0
+
+
 def leer_emodes(llamar: LlamarLote, bloque: int) -> list[EMode]:
     por_id = leer_ids(llamar, bloque)
     configs = aave.leer_pool(
@@ -154,21 +159,30 @@ def leer_emodes(llamar: LlamarLote, bloque: int) -> list[EMode]:
         ltv, umbral, bonus = (int(p, 16) for p in palabras(config))
         if not umbral:  # la categoría no existe
             continue
-        etiqueta, aislado, *mapas = aave.leer_pool(
+        etiqueta, *mapas = aave.leer_pool(
             llamar,
             [
                 _llamada(f"{funcion}(uint8)", categoria)
                 for funcion in (
                     "getEModeCategoryLabel",
-                    "getIsEModeCategoryIsolated",
                     "getEModeCategoryCollateralBitmap",
                     "getEModeCategoryBorrowableBitmap",
-                    "getEModeCategoryLtvzeroBitmap",
                 )
             ],
             bloque,
         )
-        colateral, prestable, ltv_cero = (activos_del_mapa(int(m, 16), por_id) for m in mapas)
+        # Llegaron después (no están en la v3.5): sin ellas, ni aislada ni activos con LTV cero.
+        aislado, mapa_ltv_cero = multicall.leer(
+            llamar,
+            [
+                (aave.POOL, _llamada(f"{funcion}(uint8)", categoria))
+                for funcion in ("getIsEModeCategoryIsolated", "getEModeCategoryLtvzeroBitmap")
+            ],
+            bloque,
+        )
+        colateral, prestable, ltv_cero = (
+            activos_del_mapa(_entero(m), por_id) for m in (*mapas, mapa_ltv_cero)
+        )
         resultado.append(
             EMode(
                 category=categoria,
@@ -176,7 +190,7 @@ def leer_emodes(llamar: LlamarLote, bloque: int) -> list[EMode]:
                 ltv=ltv,
                 liquidation_threshold=umbral,
                 liquidation_bonus=bonus,
-                isolated=bool(int(aislado, 16)),
+                isolated=bool(_entero(aislado)),
                 collateral=colateral,
                 borrowable=prestable,
                 ltvzero=ltv_cero,
