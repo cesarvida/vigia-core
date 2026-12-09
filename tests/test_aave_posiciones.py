@@ -168,6 +168,20 @@ def test_posicion_paso_a_paso(con: Conexion) -> None:
     assert {p.activo for p in P.posiciones(con, 2_000_000)} == {ACTIVO}
 
 
+def test_traspasos_de_un_atoken_desconocido_dan_error(con: Conexion) -> None:
+    """Sin el activo en aave.reserves, el traspaso no se contaría y no se notaría en los totales."""
+    indices(con, 1, 1, 1)
+    insertar(con, "Supply", 1, reserve=ACTIVO, user=ANA, onBehalfOf=ANA, amount=100)
+    insertar(con, "BalanceTransfer", 1, contrato=A_TOKEN, **{"from": ANA, "to": LUIS}, value=40)
+    with pytest.raises(ValueError, match=r"aave\.reserves"):
+        P.posiciones(con, 1)
+    with pytest.raises(ValueError, match=r"aave\.reserves"):
+        P.avanzar(con, 1)
+    assert progreso.leer(con, P.ESTADO) == progreso.SIN_EMPEZAR
+    con_reserva(con)  # en cuanto se leen las reglas, ya se puede
+    assert saldos(con, 1) == {ANA: (60, 0), LUIS: (40, 0)}
+
+
 def test_si_el_liquidador_se_queda_los_atokens_no_se_queman(con: Conexion) -> None:
     con_reserva(con)
     indices(con, 1, 1, 1)

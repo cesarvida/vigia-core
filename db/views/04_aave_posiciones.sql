@@ -138,19 +138,21 @@ escalados AS (
 UNION ALL
   -- Lo que gana Aave (parte de los intereses) se lo da en aTokens a su tesorería. Esa transacción
   -- no publica el índice: se calcula como el contrato, con el último índice y su tasa de interés.
+  -- (LEFT JOIN: si no hubiera índice, la fila no desaparece, sino que da error al dividir.)
   SELECT e.block, e.log_index, e.reserve, '\xba9424d650a4f5c80a0da641254d1acce2a37057'::bytea,
          aave.escalar(e.amount_minted, i.liquidez, e.block, true), 0
-  FROM aave.minted_to_treasury AS e,
-       LATERAL (
-         SELECT div((1e27 + div(r.liquidity_rate * extract(epoch FROM e.ts - r.ts), 31536000))
-                    * r.liquidity_index + 5e26, 1e27) AS liquidez
-         FROM aave.reserve_data_updated AS r
-         WHERE r.reserve = e.reserve AND r.block <= e.block
-           AND (r.block, r.log_index) < (e.block, e.log_index)
-         ORDER BY r.block DESC, r.log_index DESC LIMIT 1) AS i
+  FROM aave.minted_to_treasury AS e
+  LEFT JOIN LATERAL (
+    SELECT div((1e27 + div(r.liquidity_rate * extract(epoch FROM e.ts - r.ts), 31536000))
+               * r.liquidity_index + 5e26, 1e27) AS liquidez
+    FROM aave.reserve_data_updated AS r
+    WHERE r.reserve = e.reserve AND r.block <= e.block
+      AND (r.block, r.log_index) < (e.block, e.log_index)
+    ORDER BY r.block DESC, r.log_index DESC LIMIT 1) AS i ON true
   WHERE e.block > desde AND e.block <= hasta
 UNION ALL
-  -- Traspasos de aTokens: el importe ya viene escalado.
+  -- Traspasos de aTokens: el importe ya viene escalado. Solo los de aTokens que ya están en
+  -- aave.reserves: aave_posiciones comprueba antes que no falte ninguno.
   SELECT e.block, e.log_index, r.asset, e.from_address, -e.value, 0
   FROM aave.balance_transfer AS e JOIN aave.atokens AS r USING (chain_id, a_token)
   WHERE e.block > desde AND e.block <= hasta

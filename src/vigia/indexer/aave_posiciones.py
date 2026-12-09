@@ -98,6 +98,28 @@ ON CONFLICT (chain_id, reserve, address) DO UPDATE SET
 """
 
 
+_ATOKENS_DESCONOCIDOS = """
+SELECT DISTINCT address FROM events_raw
+WHERE chain_id = %(red)s AND topic0 = %(traspaso)s AND block > %(desde)s AND block <= %(hasta)s
+  AND address NOT IN (SELECT a_token FROM aave.atokens WHERE chain_id = %(red)s)
+"""
+
+
+def _comprobar_atokens(con: Conexion, tramo: dict[str, int]) -> None:
+    """Da error si en el tramo hay traspasos de un aToken que aún no está en ``aave.reserves``.
+
+    La vista solo cuenta los traspasos de los aTokens que conoce: sin esto, los de un activo nuevo
+    se perderían sin que se notara, porque en los totales se anulan (lo que uno pierde, otro gana).
+    """
+    traspaso = bytes.fromhex(aave.ABI["BalanceTransfer"].topic0.removeprefix("0x"))
+    filas = con.execute(_ATOKENS_DESCONOCIDOS, {**tramo, "traspaso": traspaso}).fetchall()
+    if filas:
+        nombres = ", ".join("0x" + bytes(a).hex() for (a,) in filas)
+        raise ValueError(
+            f"aTokens que no están en aave.reserves: {nombres}. Lee las reglas de Aave"
+        )
+
+
 def _tramo(con: Conexion, hasta: int) -> dict[str, int]:
     """Eventos que hay que sumar para llegar a ``hasta``.
 
@@ -116,6 +138,7 @@ def avanzar(con: Conexion, hasta: int) -> None:
         if progreso.leer(con, ESTADO) >= hasta:
             return
         tramo = _tramo(con, hasta)
+        _comprobar_atokens(con, tramo)
         if tramo["desde"] == progreso.SIN_EMPEZAR:
             reiniciar(con)  # por si quedara algo de otra vez
         con.execute(_SUMAR, tramo)
@@ -138,7 +161,9 @@ def reiniciar(con: Conexion) -> None:
 def posiciones(con: Conexion, bloque: int) -> list[Posicion]:
     """Posiciones con algo depositado o debido al final de ``bloque``."""
     with bd.mismo_instante(con):
-        filas = con.execute(_POSICIONES, _tramo(con, bloque)).fetchall()
+        tramo = _tramo(con, bloque)
+        _comprobar_atokens(con, tramo)
+        filas = con.execute(_POSICIONES, tramo).fetchall()
     lista = [Posicion(bytes(a), bytes(d), int(s), int(p)) for a, d, s, p in filas]
     if any(p.depositado < 0 or p.deuda < 0 for p in lista):
         raise ValueError("Hay posiciones con saldo negativo: faltan eventos")

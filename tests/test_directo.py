@@ -326,3 +326,28 @@ def test_al_nodo_solo_se_le_pregunta_de_vez_en_cuando(
     ahora[0] += 1
     asyncio.run(ingesta.vuelta())
     assert ingesta.definitivo == 7
+
+
+def test_si_hay_contratos_nuevos_las_reglas_se_leen_enseguida(
+    crear: Callable[..., directo.Ingesta], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un activo nuevo de Aave: su aToken tiene que estar en aave.reserves antes de sumar sus
+    traspasos, sin esperar a la lectura de cada hora."""
+    contratos, lecturas, ahora = dict(FILTRO), [], [0.0]
+    protocolo = SimpleNamespace(filtro=lambda _: contratos)
+    monkeypatch.setattr(directo, "PROTOCOLOS", {"aave": protocolo})
+
+    def leer_reservas(*_: object) -> list[object]:
+        lecturas.append(ahora[0])
+        return []
+
+    monkeypatch.setattr("vigia.indexer.aave_reservas.leer_reservas", leer_reservas)
+    ingesta = crear([[], [], [], []], NodoFalso(), lambda: ahora[0])
+    for _ in range(5):  # cinco minutos, con los mismos contratos
+        asyncio.run(ingesta.vuelta())
+        ahora[0] += 60
+    contratos[("0xcc",)] = ["0x02"]  # el aToken nuevo
+    for _ in range(5):
+        asyncio.run(ingesta.vuelta())
+        ahora[0] += 60
+    assert lecturas == [0, directo.CADA_DEFINITIVO]

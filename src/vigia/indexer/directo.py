@@ -123,13 +123,14 @@ class Ingesta:
                 raise RuntimeError("Ya hay otra ingesta funcionando con esta base de datos")
             hasta, leidos = await actualizar(con, self.cliente, self.filtro, self.definitivo)
             nuevos = mercados.actualizar(con)
+            # Las reglas, antes de sumar Aave: así aave.reserves ya conoce los aTokens nuevos.
+            self._de_vez_en_cuando("reglas de Aave", CADA_REGLAS, lambda: self._leer_reglas(con))
             morpho_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("morpho")))
             aave_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("aave")))
             log.info(
                 "Bloque %s (definitivo: %s), %s eventos, %s mercados nuevos, %.1f s",
                 *(f"{hasta:,}", f"{self.definitivo:,}", leidos, nuevos, self.reloj() - inicio),
             )
-            self._de_vez_en_cuando("reglas de Aave", CADA_REGLAS, lambda: self._leer_reglas(con))
             self._de_vez_en_cuando(
                 "mercados de fiar", CADA_REVISION, lambda: self._revisar_mercados(con)
             )
@@ -150,7 +151,12 @@ class Ingesta:
         definitivo, _ = bloques.ultimo_definitivo(self.llamar)
         # Los contratos, después del bloque: así no falta ninguno de los que existían entonces.
         filtros = [p.filtro(self.llamar) for p in PROTOCOLOS.values()]
-        self.filtro = {contratos: t for f in filtros for contratos, t in f.items()}
+        filtro = {contratos: t for f in filtros for contratos, t in f.items()}
+        if self.filtro and filtro != self.filtro:
+            # Hay contratos nuevos, como el aToken de un activo nuevo de Aave: sus reglas se leen
+            # en esta misma vuelta, antes de que sus primeros eventos sean definitivos.
+            self._proxima_vez.pop("reglas de Aave", None)
+        self.filtro = filtro
         self.definitivo = definitivo
 
     def _leer_reglas(self, con: Conexion) -> None:
