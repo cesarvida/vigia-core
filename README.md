@@ -84,6 +84,7 @@ Con los datos dentro:
 | Posiciones de Morpho en un bloque, comparadas con el contrato | `scripts/posiciones_morpho.py [bloque]` |
 | Posiciones de Aave en un bloque (saldos, garantías y e-Mode), comparadas con el contrato | `scripts/posiciones_aave.py [bloque]` |
 | Examen del factor de salud: 200 posiciones al azar, Vigía frente a la cadena | `scripts/examen_hf.py [bloque]` |
+| Cuántas posiciones con deuda hay, por tamaño y por factor de salud | `scripts/contar_posiciones.py` |
 | Qué mercados de Morpho son de fiar y cuánto deben | `scripts/revisar_mercados.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
 
