@@ -18,7 +18,7 @@ El ADR-001 se escribió antes de tener datos. Con los 67 millones de eventos de 
 1. **Los eventos nuevos se piden a HyperSync cada minuto**, con la misma consulta que el histórico. Alchemy queda para leer estado y para saber cuál es el último bloque definitivo.
 2. **Los eventos recientes son provisionales.** Base tarda entre 15 y 20 minutos en dar un bloque por definitivo. Hasta entonces, cada vuelta borra los eventos provisionales y los vuelve a guardar. Así una reorganización se corrige sola, sin código especial.
 3. **La tabla `progress` dice hasta qué bloque ha llegado cada proceso.** Se escribe en la misma transacción que los datos: si algo se corta, se sigue desde ahí sin huecos ni repeticiones.
-4. **Los saldos de Morpho se guardan ya sumados** (`morpho.position_state` y `morpho.market_state`), solo con bloques definitivos. Se pueden borrar y volver a calcular.
+4. **Los saldos de Morpho se guardan ya sumados** (`morpho.position_state` y `morpho.market_state`), solo con bloques definitivos. Se pueden borrar y volver a calcular. Desde T05 se hace lo mismo con los de Aave (`aave.position_state`).
 5. **El esquema cambia con migraciones numeradas** (`db/migrations`), que se aplican una sola vez. Las vistas se recrean cada vez.
 6. **Las lecturas de contratos se agrupan con Multicall3** y, si Alchemy no contesta, se repiten en un nodo público.
 7. **Cada protocolo se describe en `vigia.indexer.protocolos`**: sus eventos, cuáles descargar y qué vistas los traducen. El cálculo de posiciones es distinto en cada uno y no se fuerza a una interfaz común.
