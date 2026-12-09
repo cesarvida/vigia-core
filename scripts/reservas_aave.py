@@ -11,8 +11,8 @@ Sin DATABASE_URL solo muestra las tablas.
 import os
 import sys
 
-from vigia import rpc
-from vigia.indexer import aave, abi, bloques, carga
+from vigia import bd, rpc
+from vigia.indexer import aave, abi, bloques
 from vigia.indexer import aave_reservas as R
 from vigia.indexer.eventos import a_direccion, palabras
 
@@ -86,7 +86,7 @@ def main() -> None:
     url = os.environ.get("DATABASE_URL", "").strip()
     if not url:
         return
-    with carga.conectar(url) as con:
+    with bd.conectar(url) as con:
         a = R.guardar(con, reservas, bloque, ts)
         b = R.guardar(con, emodes, bloque, ts)
     print(f"Guardado: {a} activos y {b} e-Mode nuevos o cambiados")

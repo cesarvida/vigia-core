@@ -1,18 +1,15 @@
-"""Tests de las reglas de riesgo de Aave. Los que usan la base de datos deshacen lo hecho."""
+"""Tests de las reglas de riesgo de Aave."""
 
-import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
 
 from vigia import tokens
+from vigia.bd import Conexion
 from vigia.indexer import aave_reservas as R
-from vigia.indexer import abi, carga
+from vigia.indexer import abi
 from vigia.rpc import Llamada, LlamarLote, Respuesta
-
-URL = os.environ.get("DATABASE_URL", "")
-con_bd = pytest.mark.skipif(not URL, reason="sin DATABASE_URL: no hay base de datos")
 
 # Mapas de bits reales del Pool de Aave V3 en Base, bloque 67.333.505.
 CBBTC = 0x100000000000000000000003E8000000FA000000009613888508296820D01FA4
@@ -119,14 +116,7 @@ def test_decimales_distintos_dan_error() -> None:
         R.leer_reservas(rpc_falso(decimales_token=18), 1)
 
 
-@pytest.fixture
-def con() -> Iterator[carga.Conexion]:
-    with carga.conectar(URL) as c, c.transaction(force_rollback=True):
-        yield c
-
-
-@con_bd
-def test_guardar_solo_lo_que_cambia(con: carga.Conexion) -> None:
+def test_guardar_solo_lo_que_cambia(con: Conexion) -> None:
     llamar = rpc_falso(decimales_token=8)
     [reserva] = R.leer_reservas(llamar, 1)
     assert R.guardar(con, [reserva], 100, 1_700_000_000) == 1
@@ -140,8 +130,7 @@ def test_guardar_solo_lo_que_cambia(con: carga.Conexion) -> None:
     assert filas == [(100, 8400), (102, 8300)]  # queda el historial
 
 
-@con_bd
-def test_guardar_emode(con: carga.Conexion) -> None:
+def test_guardar_emode(con: Conexion) -> None:
     emode = R.EMode(250, "prueba", 1, 2, 3, False, (ACTIVO, ATOKEN), (), (DEUDA,))
     assert R.guardar(con, [emode], 100, 1_700_000_000) == 1
     assert R.guardar(con, [emode], 101, 1_700_000_001) == 0

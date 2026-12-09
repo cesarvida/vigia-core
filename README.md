@@ -43,9 +43,10 @@ Requisitos: [uv](https://docs.astral.sh/uv/), Python 3.12 (uv lo instala) y Dock
 ```bash
 uv sync                       # entorno y dependencias
 cp .env.example .env          # y cambia la contraseña de la base de datos
-docker compose up -d --wait   # PostgreSQL 16 + TimescaleDB con el esquema inicial
+docker compose up -d --wait   # PostgreSQL 16 + TimescaleDB
+uv run --env-file .env python scripts/migrar.py   # crea el esquema o lo pone al día
 uv run pytest -q              # tests
-uv run --env-file .env pytest -q   # tests, incluidos los que usan la base de datos
+uv run --env-file .env pytest -q   # también los que usan la base de datos (crean otra aparte)
 ```
 
 Calidad del código (también en CI y en pre-commit):
@@ -64,7 +65,9 @@ src/vigia/
 ├── api/       API HTTP
 ├── mcp/       servidor MCP
 └── alerts/    alertas
-db/init/       esquema SQL inicial (se aplica al crear la base de datos)
+db/
+├── migrations/ cambios del esquema, por orden: cada uno se aplica una vez
+└── views/      vistas que traducen los eventos
 tests/
 ```
 

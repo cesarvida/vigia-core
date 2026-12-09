@@ -1,7 +1,6 @@
 """Tests de la reconstrucción de posiciones de Morpho Blue."""
 
-import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
 from unittest.mock import Mock
@@ -10,15 +9,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from vigia.indexer import carga, morpho
+from vigia.bd import Conexion
+from vigia.indexer import morpho
 from vigia.indexer import morpho_posiciones as P
 from vigia.indexer.mercados import WAD
 from vigia.rpc import Llamada, Respuesta
 
-URL = os.environ.get("DATABASE_URL", "")
-con_bd = pytest.mark.skipif(not URL, reason="sin DATABASE_URL: no hay base de datos")
-
-MERCADO = b"\xfa" * 32  # no existe en la realidad: los tests no tocan los mercados de verdad
+MERCADO = b"\xfa" * 32
 ANA = b"\xa1" * 20
 LUIS = b"\xb2" * 20
 
@@ -82,13 +79,7 @@ def test_contrato_que_no_responde_da_error() -> None:
             P.leer_estados(Mock(return_value=[respuesta]), [MERCADO], 1)
 
 
-@pytest.fixture
-def con() -> Iterator[carga.Conexion]:
-    with carga.conectar(URL) as c, c.transaction(force_rollback=True):
-        yield c
-
-
-def insertar(con: carga.Conexion, nombre: str, bloque: int, **valores: Any) -> None:
+def insertar(con: Conexion, nombre: str, bloque: int, **valores: Any) -> None:
     """Mete en events_raw un evento inventado del mercado de prueba."""
     comunes: dict[str, Any] = {"id": MERCADO, "caller": LUIS, "receiver": LUIS, "prevBorrowRate": 0}
     valores = comunes | valores
@@ -116,7 +107,7 @@ def insertar(con: carga.Conexion, nombre: str, bloque: int, **valores: Any) -> N
     )
 
 
-def historia(con: carga.Conexion) -> None:
+def historia(con: Conexion) -> None:
     insertar(con, "SupplyCollateral", 1, onBehalf=ANA, assets=1_000)
     insertar(con, "Borrow", 2, onBehalf=ANA, assets=700, shares=100)
     insertar(con, "AccrueInterest", 3, interest=10, feeShares=0)
@@ -128,8 +119,7 @@ def historia(con: carga.Conexion) -> None:
     )  # fmt: skip
 
 
-@con_bd
-def test_posicion_paso_a_paso(con: carga.Conexion) -> None:
+def test_posicion_paso_a_paso(con: Conexion) -> None:
     historia(con)
     esperado = {1: (0, 1_000), 2: (100, 1_000), 4: (70, 1_000), 5: (70, 900), 6: (50, 600)}
     for bloque, saldo in esperado.items():
@@ -139,8 +129,7 @@ def test_posicion_paso_a_paso(con: carga.Conexion) -> None:
     assert P.deudas(con, 6)[MERCADO] == P.DeudaMercado(700 + 10 - 213 - 142, 50)
 
 
-@con_bd
-def test_deuda_incobrable_cierra_la_posicion(con: carga.Conexion) -> None:
+def test_deuda_incobrable_cierra_la_posicion(con: Conexion) -> None:
     historia(con)
     insertar(
         con, "Liquidate", 7, borrower=ANA, repaidAssets=200, repaidShares=30, seizedAssets=600,
@@ -150,8 +139,7 @@ def test_deuda_incobrable_cierra_la_posicion(con: carga.Conexion) -> None:
     assert P.deudas(con, 7)[MERCADO] == P.DeudaMercado(0, 0)
 
 
-@con_bd
-def test_el_redondeo_no_deja_el_mercado_en_negativo(con: carga.Conexion) -> None:
+def test_el_redondeo_no_deja_el_mercado_en_negativo(con: Conexion) -> None:
     """Ana debe 700 y al devolverlo el redondeo le cobra 701: el contrato deja 0, no -1."""
     insertar(con, "Borrow", 1, onBehalf=ANA, assets=700, shares=100)
     insertar(con, "Repay", 2, onBehalf=ANA, assets=701, shares=100)
@@ -160,8 +148,7 @@ def test_el_redondeo_no_deja_el_mercado_en_negativo(con: carga.Conexion) -> None
     assert P.deudas(con, 3)[MERCADO].activos == 50
 
 
-@con_bd
-def test_saldo_negativo_da_error(con: carga.Conexion) -> None:
+def test_saldo_negativo_da_error(con: Conexion) -> None:
     insertar(con, "Repay", 1, onBehalf=ANA, assets=1, shares=1)
     with pytest.raises(ValueError, match="faltan eventos"):
         P.posiciones(con, 1)

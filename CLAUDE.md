@@ -14,7 +14,9 @@ Las decisiones de arquitectura están en `docs/adr/` (empieza por el ADR-001).
 
 ## Comandos
 - Entorno: `uv sync` · Tests: `uv run pytest -q`
-- BD: `docker compose up -d --wait` (PostgreSQL 16 + TimescaleDB; esquema en `db/init/`)
+- BD: `docker compose up -d --wait` (PostgreSQL 16 + TimescaleDB) y `uv run --env-file .env python scripts/migrar.py`
+  - Para cambiar el esquema, añade un archivo en `db/migrations/`: los ya publicados no se editan.
+  - Tests con BD: `uv run --env-file .env pytest -q` (usan una base de datos aparte, `vigia_test`)
 - Comprobar las claves de `.env`: `uv run --env-file .env python scripts/comprobar_claves.py`
 
 ## Forma de trabajo del proyecto

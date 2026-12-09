@@ -1,5 +1,4 @@
--- Esquema inicial de Vigía (plan, Anexo B).
--- Solo se ejecuta la primera vez que arranca el contenedor con el volumen vacío.
+-- Esquema inicial de Vigía.
 
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 

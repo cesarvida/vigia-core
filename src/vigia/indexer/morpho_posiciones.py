@@ -15,8 +15,8 @@ Las operaciones y los redondeos son los de ``MathLib.sol``, ``SharesMathLib.sol`
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from vigia.bd import Conexion
 from vigia.indexer import abi, morpho
-from vigia.indexer.carga import Conexion
 from vigia.indexer.eventos import palabras
 from vigia.indexer.mercados import WAD
 from vigia.rpc import LlamarLote

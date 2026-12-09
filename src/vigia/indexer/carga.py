@@ -11,12 +11,10 @@ archivo a medias y al relanzar se repite entero: ni se pierde ni se duplica.
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
-import psycopg
 import pyarrow.parquet as pq
 
-Conexion = psycopg.Connection[tuple[Any, ...]]
+from vigia.bd import Conexion
 
 # Columna del Parquet → tipo en PostgreSQL. COPY binario no convierte tipos: hay que decirlos.
 _COLUMNAS = {
@@ -56,15 +54,6 @@ ON CONFLICT (tx_hash, log_index) DO NOTHING
 _ANOTAR = """
 INSERT INTO ingest_files (source, file, rows, inserted) VALUES (%s, %s, %s, %s)
 """
-
-
-def conectar(url: str) -> Conexion:
-    """Conexión en autocommit: así cada ``con.transaction()`` es una transacción de verdad.
-
-    Sin autocommit, psycopg abre una transacción con el primer SELECT y las siguientes serían
-    solo puntos de guardado dentro de ella: nada quedaría confirmado hasta el final.
-    """
-    return psycopg.connect(url, autocommit=True, connect_timeout=10)
 
 
 def pendientes(con: Conexion, fuente: str, carpeta: Path) -> list[Path]:

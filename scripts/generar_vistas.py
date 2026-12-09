@@ -1,36 +1,21 @@
-"""Genera los SQL de las vistas (db/init/00?_vistas_*.sql) y, si hay base de datos, los aplica.
+"""Genera los SQL de las vistas que decodifican eventos (db/views/) a partir del ABI oficial.
 
 Uso (desde la raíz de vigia-core):
-    uv run --env-file .env python scripts/generar_vistas.py
+    uv run python scripts/generar_vistas.py
 
-Sin DATABASE_URL solo escribe los archivos. Una base de datos nueva ya nace con las vistas, porque
-PostgreSQL ejecuta al crearse todo lo que hay en db/init/, por orden alfabético.
+Para aplicarlas a la base de datos: scripts/migrar.py.
 """
 
-import os
-from pathlib import Path
-
-from vigia.indexer import aave, carga, morpho
-
-CARPETA = Path(__file__).resolve().parents[1] / "db/init"
+from vigia import migraciones
+from vigia.indexer import aave, morpho
 
 
 def main() -> None:
-    archivos = {
-        "002_vistas_morpho.sql": morpho.sql_vistas(),
-        "004_vistas_aave.sql": aave.sql_vistas(),
-    }
+    archivos = {"01_morpho.sql": morpho.sql_vistas(), "02_aave.sql": aave.sql_vistas()}
     for nombre, sql in archivos.items():
-        (CARPETA / nombre).write_text(sql, encoding="utf-8", newline="\n")
-        print(f"Escrito {CARPETA / nombre}")
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        print("Sin DATABASE_URL: no se aplican a ninguna base de datos")
-        return
-    with carga.conectar(url) as con, con.transaction():
-        for sql in archivos.values():
-            con.execute(sql.encode())
-    print("Vistas aplicadas a la base de datos")
+        ruta = migraciones.CARPETA / "views" / nombre
+        ruta.write_text(sql, encoding="utf-8", newline="\n")
+        print(f"Escrito {ruta}")
 
 
 if __name__ == "__main__":

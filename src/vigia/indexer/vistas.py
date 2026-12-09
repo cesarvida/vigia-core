@@ -15,6 +15,7 @@ Los importes salen como ``numeric`` (entero exacto) y las direcciones e identifi
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
+from vigia.config import BASE
 from vigia.indexer.abi import EventoAbi
 
 FUNCIONES = """\
@@ -96,7 +97,7 @@ def sql_vista(
     Con ``columna_contrato``, la vista incluye esa dirección con ese nombre (para cuando el mismo
     evento lo emiten varios contratos).
     """
-    lineas = ["block", "ts", "tx_hash", "log_index", "finalized"]
+    lineas = ["chain_id", "block", "ts", "tx_hash", "log_index", "finalized"]
     lineas += [f"{sql} AS {nombre}" for nombre, sql in columnas(evento, estructuras)]
     if columna_contrato:
         lineas.append(f"address AS {columna_contrato}")
@@ -105,7 +106,8 @@ def sql_vista(
         f"-- {evento.firma}\n"
         f"CREATE OR REPLACE VIEW {esquema}.{nombre_sql(evento.nombre)} AS SELECT\n  {cuerpo}\n"
         f"FROM events_raw\n"
-        f"WHERE topic0 = '\\x{evento.topic0.removeprefix('0x').lower()}'\n"
+        f"WHERE chain_id = {BASE}\n"
+        f"  AND topic0 = '\\x{evento.topic0.removeprefix('0x').lower()}'\n"
         f"  AND address {contratos};\n"
     )
 

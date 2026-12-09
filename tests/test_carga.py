@@ -1,15 +1,5 @@
-"""Tests de la carga en PostgreSQL. Necesitan la base de datos en marcha:
+"""Tests de la carga en PostgreSQL. Confirman de verdad, en la base de datos de pruebas."""
 
-    docker compose up -d
-    uv run --env-file .env pytest -q tests/test_carga.py
-
-Sin DATABASE_URL se saltan. Trabajan en un esquema temporal propio, con una copia vacía de las
-tablas: nunca tocan los datos reales.
-"""
-
-import os
-import secrets
-from collections.abc import Iterator
 from pathlib import Path
 
 import psycopg
@@ -17,28 +7,17 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from vigia import bd
+from vigia.bd import Conexion
 from vigia.indexer import carga, masiva
-
-URL = os.environ.get("DATABASE_URL", "")
-pytestmark = pytest.mark.skipif(not URL, reason="sin DATABASE_URL: no hay base de datos")
 
 CONTRATO = b"\xbb" * 20
 T0 = b"\x01" * 32
 
 
 @pytest.fixture
-def con() -> Iterator[carga.Conexion]:
-    esquema = f"prueba_{secrets.token_hex(6)}"
-    with carga.conectar(URL) as c:
-        c.execute(f"CREATE SCHEMA {esquema}".encode())
-        try:
-            for tabla in ("events_raw", "ingest_files"):
-                crear = f"CREATE TABLE {esquema}.{tabla} (LIKE public.{tabla} INCLUDING ALL)"
-                c.execute(crear.encode())
-            c.execute(f"SET search_path TO {esquema}".encode())
-            yield c
-        finally:
-            c.execute(f"DROP SCHEMA {esquema} CASCADE".encode())
+def con(con_confirmada: Conexion) -> Conexion:
+    return con_confirmada
 
 
 def escribir(carpeta: Path, desde: int, hasta: int) -> Path:
@@ -65,13 +44,13 @@ def escribir(carpeta: Path, desde: int, hasta: int) -> Path:
     return ruta
 
 
-def contar(con: carga.Conexion) -> int:
+def contar(con: Conexion) -> int:
     fila = con.execute("SELECT count(*) FROM events_raw").fetchone()
     assert fila is not None
     return int(fila[0])
 
 
-def test_guarda_los_valores_exactos(con: carga.Conexion, tmp_path: Path) -> None:
+def test_guarda_los_valores_exactos(con: Conexion, tmp_path: Path) -> None:
     assert carga.cargar_archivo(con, "morpho", escribir(tmp_path, 5, 5)) == (1, 1)
     fila = con.execute(
         "SELECT block, extract(epoch FROM ts)::bigint, log_index, finalized, tx_hash, address,"
@@ -84,7 +63,7 @@ def test_guarda_los_valores_exactos(con: carga.Conexion, tmp_path: Path) -> None
     )
 
 
-def test_cargar_dos_veces_no_duplica(con: carga.Conexion, tmp_path: Path) -> None:
+def test_cargar_dos_veces_no_duplica(con: Conexion, tmp_path: Path) -> None:
     ruta = escribir(tmp_path, 0, 49)
     assert carga.cargar_archivo(con, "morpho", ruta) == (50, 50)
     con.execute("DELETE FROM ingest_files")  # como si no se hubiera anotado
@@ -92,13 +71,13 @@ def test_cargar_dos_veces_no_duplica(con: carga.Conexion, tmp_path: Path) -> Non
     assert contar(con) == 50
 
 
-def test_archivos_solapados_solo_insertan_lo_nuevo(con: carga.Conexion, tmp_path: Path) -> None:
+def test_archivos_solapados_solo_insertan_lo_nuevo(con: Conexion, tmp_path: Path) -> None:
     carga.cargar_archivo(con, "morpho", escribir(tmp_path, 0, 49))
     assert carga.cargar_archivo(con, "morpho", escribir(tmp_path, 40, 59)) == (20, 10)
     assert contar(con) == 60
 
 
-def test_pendientes_salta_lo_ya_cargado(con: carga.Conexion, tmp_path: Path) -> None:
+def test_pendientes_salta_lo_ya_cargado(con: Conexion, tmp_path: Path) -> None:
     a, b = escribir(tmp_path, 0, 9), escribir(tmp_path, 10, 19)
     assert carga.pendientes(con, "morpho", tmp_path) == [a, b]
     carga.cargar_archivo(con, "morpho", a)
@@ -107,7 +86,7 @@ def test_pendientes_salta_lo_ya_cargado(con: carga.Conexion, tmp_path: Path) -> 
 
 
 def test_si_falla_a_mitad_no_queda_nada(
-    con: carga.Conexion, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    con: Conexion, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Corte justo entre insertar los datos y anotar el archivo: se deshace todo."""
     ruta = escribir(tmp_path, 0, 49)
@@ -120,19 +99,16 @@ def test_si_falla_a_mitad_no_queda_nada(
     assert carga.cargar_archivo(con, "morpho", ruta) == (50, 50)
 
 
-def test_cada_archivo_queda_confirmado(con: carga.Conexion, tmp_path: Path) -> None:
+def test_cada_archivo_queda_confirmado(con: Conexion, url_bd: str, tmp_path: Path) -> None:
     """Otra conexión ve los datos en cuanto termina el archivo, sin esperar al final."""
     ruta = escribir(tmp_path, 0, 9)
     carga.pendientes(con, "morpho", tmp_path)  # un SELECT antes, como en el uso real
     carga.cargar_archivo(con, "morpho", ruta)
-    esquema = con.execute("SELECT current_schema()").fetchone()
-    assert esquema is not None
-    with carga.conectar(URL) as otra:
-        otra.execute(f"SET search_path TO {esquema[0]}".encode())
+    with bd.conectar(url_bd) as otra:
         assert contar(otra) == 10
 
 
-def test_contar_por_topic0(con: carga.Conexion, tmp_path: Path) -> None:
+def test_contar_por_topic0(con: Conexion, tmp_path: Path) -> None:
     carga.cargar_archivo(con, "morpho", escribir(tmp_path, 0, 49))
     otro = b"\xaa" * 20
     assert carga.contar_por_topic0(con, [CONTRATO]) == {T0: 50}

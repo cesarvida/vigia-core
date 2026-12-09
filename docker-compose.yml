@@ -1,13 +1,34 @@
 # Base de datos local: PostgreSQL 16 + TimescaleDB.
-# Arranque: docker compose up -d   ·   Parada: docker compose down
-# El esquema de db/init/ solo se aplica la primera vez, con el volumen vacío.
+# Arranque: docker compose up -d --wait   ·   Parada: docker compose down
+# El esquema se crea y se pone al día con: uv run --env-file .env python scripts/migrar.py
 services:
   db:
-    image: timescale/timescaledb:latest-pg16
+    # Versión fija: con «latest», un día Docker podría bajar otra que no abra los datos guardados.
+    # Para subirla: cambiar el número, docker compose up -d y, con psql -X, ALTER EXTENSION
+    # timescaledb UPDATE.
+    image: timescale/timescaledb:2.32.1-pg16
     container_name: vigia-db
     restart: unless-stopped
     # Memoria compartida para consultas en paralelo: con los 64 MB de Docker, las grandes fallan.
     shm_size: 1gb
+    # Los valores de fábrica de PostgreSQL son para un equipo muy pequeño. Estos usan unos 4 GB;
+    # en un servidor con menos memoria hay que bajar shared_buffers y effective_cache_size.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=2GB # caché propia de PostgreSQL
+      - -c
+      - effective_cache_size=6GB # cuánto calcula que hay en la caché del sistema
+      - -c
+      - work_mem=64MB # por cada ordenación o suma, antes de usar el disco
+      - -c
+      - maintenance_work_mem=1GB # para crear índices
+      - -c
+      - max_wal_size=4GB # menos pausas al cargar millones de filas
+      - -c
+      - random_page_cost=1.1 # disco SSD: saltar de un sitio a otro cuesta casi lo mismo
+      - -c
+      - effective_io_concurrency=200
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?define POSTGRES_USER en .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env}
@@ -16,7 +37,6 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - vigia-pgdata:/var/lib/postgresql/data
-      - ./db/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s

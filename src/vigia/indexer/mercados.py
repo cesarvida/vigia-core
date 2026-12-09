@@ -14,8 +14,8 @@ from typing import Any
 
 import polars as pl
 
+from vigia.bd import Conexion
 from vigia.indexer import morpho
-from vigia.indexer.carga import Conexion
 from vigia.indexer.eventos import LogCrudo, a_direccion, a_entero, palabras
 
 WAD = 10**18
@@ -88,7 +88,7 @@ def actualizar(con: Conexion) -> int:
         cur.executemany(
             "INSERT INTO markets (protocol, market_id, loan_token, collateral_token, oracle, irm,"
             " lltv, lif, created_block) VALUES ('morpho', %s, %s, %s, %s, %s, %s, %s, %s)"
-            " ON CONFLICT (protocol, market_id) DO NOTHING",
+            " ON CONFLICT (chain_id, protocol, market_id) DO NOTHING",
             valores,
         )
         return cur.rowcount

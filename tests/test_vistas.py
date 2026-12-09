@@ -1,25 +1,16 @@
-"""Tests de las vistas que decodifican eventos y de la tabla de mercados.
+"""Tests de las vistas que decodifican eventos y de la tabla de mercados."""
 
-Los que usan la base de datos (ver test_carga.py) insertan eventos inventados dentro de una
-transacción que siempre se deshace: no dejan rastro en los datos reales.
-"""
-
-import os
-from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
 
-from vigia.indexer import aave, carga, mercados, morpho, vistas
+from vigia import migraciones
+from vigia.bd import Conexion
+from vigia.indexer import aave, mercados, morpho, vistas
 from vigia.indexer.abi import EventoAbi, Parametro
 
-URL = os.environ.get("DATABASE_URL", "")
-con_bd = pytest.mark.skipif(not URL, reason="sin DATABASE_URL: no hay base de datos")
-
 MAX_UINT = 2**256 - 1
-INIT = Path(__file__).resolve().parents[1] / "db/init"
 
 
 def test_nombre_sql() -> None:
@@ -57,19 +48,13 @@ def test_tipo_no_soportado_da_error() -> None:
 
 
 def test_el_sql_guardado_coincide_con_el_abi() -> None:
-    leer = {n: (INIT / n).read_text(encoding="utf-8") for n in os.listdir(INIT)}
-    assert leer["002_vistas_morpho.sql"] == morpho.sql_vistas()
-    assert leer["004_vistas_aave.sql"] == aave.sql_vistas()
-
-
-@pytest.fixture
-def con() -> Iterator[carga.Conexion]:
-    with carga.conectar(URL) as c, c.transaction(force_rollback=True):
-        yield c
+    guardado = {a.nombre: a.sql for a in migraciones.leer(migraciones.CARPETA / "views")}
+    assert guardado["views/01_morpho.sql"] == morpho.sql_vistas()
+    assert guardado["views/02_aave.sql"] == aave.sql_vistas()
 
 
 def insertar(
-    con: carga.Conexion,
+    con: Conexion,
     evento: EventoAbi,
     valores: dict[str, Any],
     tx: bytes = b"\xee" * 32,
@@ -117,7 +102,7 @@ def valores_de_prueba(evento: EventoAbi) -> dict[str, Any]:
     return valores
 
 
-def leer_vista(con: carga.Conexion, vista: str) -> dict[str, Any]:
+def leer_vista(con: Conexion, vista: str) -> dict[str, Any]:
     """La fila de la vista que corresponde al evento inventado."""
     cur = con.execute(f"SELECT * FROM {vista} WHERE tx_hash = %s".encode(), (b"\xee" * 32,))
     assert cur.description is not None
@@ -126,9 +111,8 @@ def leer_vista(con: carga.Conexion, vista: str) -> dict[str, Any]:
     return dict(zip([c.name for c in cur.description], fila, strict=True))
 
 
-@con_bd
 @pytest.mark.parametrize("nombre", morpho.EVENTOS_POSICIONES)
-def test_ida_y_vuelta_morpho(con: carga.Conexion, nombre: str) -> None:
+def test_ida_y_vuelta_morpho(con: Conexion, nombre: str) -> None:
     """Lo que se codifica como el contrato sale igual por la vista, en los 9 eventos."""
     evento = morpho.ABI[nombre]
     valores = valores_de_prueba(evento)
@@ -137,9 +121,8 @@ def test_ida_y_vuelta_morpho(con: carga.Conexion, nombre: str) -> None:
     assert {k: leido[vistas.nombre_sql(k)] for k in valores} == valores
 
 
-@con_bd
 @pytest.mark.parametrize("nombre", [*aave.EVENTOS_POOL, *aave.EVENTOS_ATOKEN])
-def test_ida_y_vuelta_aave(con: carga.Conexion, nombre: str) -> None:
+def test_ida_y_vuelta_aave(con: Conexion, nombre: str) -> None:
     evento = aave.ABI[nombre]
     valores = valores_de_prueba(evento)
     emisor = bytes.fromhex(aave.POOL[2:])
@@ -157,8 +140,7 @@ def test_ida_y_vuelta_aave(con: carga.Conexion, nombre: str) -> None:
         assert leido["a_token"] == emisor
 
 
-@con_bd
-def test_ignora_el_mismo_evento_de_otro_contrato(con: carga.Conexion) -> None:
+def test_ignora_el_mismo_evento_de_otro_contrato(con: Conexion) -> None:
     evento = morpho.ABI["Repay"]
     insertar(con, evento, valores_de_prueba(evento), direccion=b"\xaa" * 20)
     fila = con.execute(
@@ -167,15 +149,21 @@ def test_ignora_el_mismo_evento_de_otro_contrato(con: carga.Conexion) -> None:
     assert fila == (0,)
 
 
-@con_bd
-def test_data_vacia_falla_en_lugar_de_inventar_un_numero(con: carga.Conexion) -> None:
+def test_ignora_los_eventos_de_otra_red(con: Conexion) -> None:
+    """Morpho tiene la misma dirección en casi todas las redes."""
+    evento = morpho.ABI["Repay"]
+    insertar(con, evento, valores_de_prueba(evento))
+    assert con.execute("SELECT chain_id FROM morpho.repay").fetchall() == [(8453,)]
+    con.execute("UPDATE events_raw SET chain_id = 1")
+    assert con.execute("SELECT chain_id FROM morpho.repay").fetchall() == []
+
+
+def test_data_vacia_falla_en_lugar_de_inventar_un_numero(con: Conexion) -> None:
     with pytest.raises(psycopg.errors.InvalidTextRepresentation):
         con.execute("SELECT abi_uint(''::bytea, 0)")
 
 
-@con_bd
-def test_actualizar_mercados(con: carga.Conexion) -> None:
-    mercados.actualizar(con)  # los reales, si los hay
+def test_actualizar_mercados(con: Conexion) -> None:
     evento = morpho.ABI["CreateMarket"]
     valores = valores_de_prueba(evento) | {"lltv": 860_000_000_000_000_000}
     insertar(con, evento, valores)

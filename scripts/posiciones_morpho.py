@@ -16,8 +16,8 @@ from pathlib import Path
 
 import polars as pl
 
-from vigia import rpc
-from vigia.indexer import bloques, carga
+from vigia import bd, rpc
+from vigia.indexer import bloques
 from vigia.indexer import morpho_posiciones as P
 
 PROGRESO = Path("data/morpho_eventos/progreso.json")
@@ -36,7 +36,7 @@ def main() -> None:
     llamar = rpc.cliente_rpc(rpc_url)
     ts = bloques.lector_rpc(rpc_url)([bloque])[bloque]
 
-    with carga.conectar(url) as con:
+    with bd.conectar(url) as con:
         if con.execute("SELECT 1 FROM morpho.position_changes LIMIT 1").fetchone() is None:
             sys.exit("No hay eventos de Morpho en la base de datos")
         print("Sumando los movimientos de cada usuario...", flush=True)

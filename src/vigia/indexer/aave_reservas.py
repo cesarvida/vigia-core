@@ -15,8 +15,8 @@ from dataclasses import astuple, dataclass, fields
 from datetime import UTC, datetime
 from typing import Any
 
+from vigia.bd import Conexion
 from vigia.indexer import aave, abi
-from vigia.indexer.carga import Conexion
 from vigia.indexer.eventos import a_direccion, palabras
 from vigia.rpc import LlamarLote
 from vigia.tokens import decodificar_texto, leer_tokens

@@ -8,12 +8,13 @@ on:
 permissions:
   contents: read
 
+# Las acciones van fijadas por el hash del commit: una etiqueta (v7) puede cambiar de contenido.
 jobs:
   calidad:
     name: Lint, tipos y tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
@@ -29,23 +30,25 @@ jobs:
         run: uv run pytest -q
 
   base-de-datos:
-    name: La BD arranca con un comando
+    name: La BD arranca y se migra
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
       - name: .env de prueba
         run: cp .env.example .env
       - name: docker compose up
         run: docker compose up -d --wait
-      - name: Comprobar esquema e hipertablas
+      - name: Crear el esquema
+        run: uv run --locked --env-file .env python scripts/migrar.py
+      - name: Comprobar las hipertablas
         run: |
           n=$(docker compose exec -T db psql -U vigia -d vigia -tAc \
             "SELECT count(*) FROM timescaledb_information.hypertables")
           echo "hipertablas: $n"
           test "$n" -eq 3
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
       - name: Tests con base de datos (ninguno puede saltarse)
         shell: bash
         run: |
@@ -54,3 +57,21 @@ jobs:
       - name: Logs si falla
         if: failure()
         run: docker compose logs db
+
+  secretos:
+    name: Ninguna clave en el historial
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # todos los commits: lo que se borra sigue estando en los antiguos
+      - name: gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archivo="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${archivo}"
+          echo "${SHA256}  ${archivo}" | sha256sum --check
+          tar -xzf "${archivo}" gitleaks
+          ./gitleaks git --redact --no-banner .

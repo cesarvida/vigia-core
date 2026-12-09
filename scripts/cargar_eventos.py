@@ -13,12 +13,13 @@ import sys
 import time
 from pathlib import Path
 
+from vigia import bd
 from vigia.indexer import aave, carga, masiva, mercados, morpho
 
 ABIS = {"morpho": morpho.ABI, "aave": aave.ABI}
 
 
-def contratos(con: carga.Conexion, protocolo: str) -> list[bytes]:
+def contratos(con: bd.Conexion, protocolo: str) -> list[bytes]:
     if protocolo == "morpho":
         return [bytes.fromhex(morpho.DIRECCION[2:])]
     filas = con.execute("SELECT DISTINCT a_token FROM aave.reserves").fetchall()
@@ -35,7 +36,7 @@ def main() -> None:
     url = os.environ.get("DATABASE_URL", "").strip()
     if not url:
         sys.exit("Falta DATABASE_URL en .env")
-    with carga.conectar(url) as con:
+    with bd.conectar(url) as con:
         direcciones = contratos(con, protocolo)
         # La lista de archivos se fija al empezar: la descarga puede estar añadiendo más.
         archivos = sorted(carpeta.glob("eventos_*.parquet"))

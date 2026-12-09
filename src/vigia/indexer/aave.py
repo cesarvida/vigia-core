@@ -14,6 +14,7 @@ Aave emite eventos desde dos clases de contrato:
 from collections.abc import Iterable
 from pathlib import Path
 
+from vigia.config import BASE
 from vigia.indexer import abi, vistas
 from vigia.indexer.eventos import Evento, a_direccion, palabras
 from vigia.indexer.masiva import Filtro
@@ -85,7 +86,10 @@ def sql_vistas() -> str:
     Los aTokens se toman de la tabla ``aave.reserves``: si Aave añade un activo, entra solo.
     """
     pool = vistas.un_contrato(POOL)
-    fichas = "IN (SELECT decode(substring(a_token FROM 3), 'hex') FROM aave.reserves)"
+    fichas = (
+        "IN (SELECT decode(substring(a_token FROM 3), 'hex') FROM aave.reserves"
+        f" WHERE chain_id = {BASE})"
+    )
     return vistas.sql_archivo(
         "aave",
         [vistas.sql_vista("aave", pool, ABI[n], {}) for n in EVENTOS_POOL]

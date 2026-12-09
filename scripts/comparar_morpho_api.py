@@ -16,7 +16,8 @@ from datetime import UTC, datetime
 
 import httpx
 
-from vigia.indexer import carga, vistas
+from vigia import bd
+from vigia.indexer import vistas
 
 API = "https://api.morpho.org/graphql"
 BASE = 8453
@@ -46,7 +47,7 @@ def contar_en_api(corte: int) -> dict[str, int]:
     return {e: int(datos["data"][e]["pageInfo"]["countTotal"]) for e in TIPOS}
 
 
-def contar_en_bd(con: carga.Conexion, corte: int) -> dict[str, int]:
+def contar_en_bd(con: bd.Conexion, corte: int) -> dict[str, int]:
     cuenta = {}
     for evento in TIPOS:
         sql = f"SELECT count(*) FROM morpho.{vistas.nombre_sql(evento)} WHERE ts < to_timestamp(%s)"
@@ -60,7 +61,7 @@ def main() -> None:
     url = os.environ.get("DATABASE_URL", "").strip()
     if not url:
         sys.exit("Falta DATABASE_URL en .env")
-    with carga.conectar(url) as con:
+    with bd.conectar(url) as con:
         fila = con.execute("SELECT max(ts) FROM events_raw").fetchone()
         if fila is None or fila[0] is None:
             sys.exit("La base de datos no tiene eventos")
