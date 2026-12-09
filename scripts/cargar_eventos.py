@@ -15,10 +15,13 @@ import time
 from pathlib import Path
 
 from vigia import bd, config, progreso
-from vigia.indexer import carga, masiva, mercados, morpho_posiciones
+from vigia.indexer import aave_posiciones, carga, masiva, mercados, morpho_posiciones
 from vigia.indexer.protocolos import PROTOCOLOS
 
 log = logging.getLogger("carga")
+
+REINICIAR = {"morpho": morpho_posiciones.reiniciar, "aave": aave_posiciones.reiniciar}
+"""Si se cargan eventos que faltaban, los saldos ya sumados se calculan otra vez."""
 
 
 def main() -> None:
@@ -42,8 +45,8 @@ def main() -> None:
                 filas, nuevos = carga.cargar_archivo(con, protocolo.nombre, ruta)
                 completo = progreso.leer(con, proceso)
                 hueco = nuevos.primer_bloque is not None and nuevos.primer_bloque <= completo
-                if hueco and protocolo.nombre == "morpho":
-                    morpho_posiciones.reiniciar(con)  # los saldos se calcularán otra vez
+                if hueco:
+                    REINICIAR[protocolo.nombre](con)
             total += filas
             ritmo = total / (time.monotonic() - inicio)
             log.info("%s/%s %s: %s filas, %s nuevas (%.0f filas/s)", i, len(pendientes), ruta.name,
