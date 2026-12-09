@@ -22,6 +22,7 @@ import pyarrow as pa
 from vigia import bd, progreso
 from vigia.bd import Conexion
 from vigia.indexer import (
+    aave_posiciones,
     aave_reservas,
     bloques,
     carga,
@@ -123,6 +124,7 @@ class Ingesta:
             hasta, leidos = await actualizar(con, self.cliente, self.filtro, self.definitivo)
             nuevos = mercados.actualizar(con)
             morpho_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("morpho")))
+            aave_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("aave")))
             log.info(
                 "Bloque %s (definitivo: %s), %s eventos, %s mercados nuevos, %.1f s",
                 *(f"{hasta:,}", f"{self.definitivo:,}", leidos, nuevos, self.reloj() - inicio),
