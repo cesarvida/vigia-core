@@ -24,6 +24,8 @@ if [ "${1:-}" != diaria ]; then
   exit
 fi
 while true; do
+  # Al reiniciar Docker, todo arranca a la vez: sin esperar, la primera copia fallaría.
+  until pg_isready --quiet; do sleep 5; done
   if copiar; then
     echo "$(date +%FT%T) Copia hecha"
     sleep 86400
