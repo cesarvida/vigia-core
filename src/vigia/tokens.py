@@ -1,25 +1,39 @@
-"""Metadatos de tokens ERC-20: decimales y símbolo, leídos del propio contrato.
+"""Metadatos de tokens ERC-20, leídos del propio contrato: símbolo, decimales y suministro.
 
 En la blockchain no hay decimales: los importes son enteros en «unidades mínimas» y cada token
 dice con ``decimals()`` cuántas cifras son decimales (USDC 6, cbBTC 8, WETH 18). Sin ese dato
 no se puede pasar ningún importe a unidades reales ni a dólares.
 
 Se leen con ``eth_call``: una llamada de solo lectura a una función del contrato. Lo que se
-envía es el «selector» de la función (los 4 primeros bytes del hash Keccak de su firma):
-- ``decimals()`` → 0x313ce567
-- ``symbol()``   → 0x95d89b41
+envía es el «selector» de la función (los 4 primeros bytes del hash Keccak de su firma).
+
+Cualquiera puede crear un token, así que lo que responde no es de fiar: los decimales tienen que ser
+razonables y el símbolo se limpia antes de guardarlo.
 """
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 
-import polars as pl
-
-from vigia.rpc import LlamarLote, Respuesta
+from vigia import multicall
+from vigia.rpc import LlamarLote
 
 SELECTOR_DECIMALS = "0x313ce567"
 SELECTOR_SYMBOL = "0x95d89b41"
+SELECTOR_TOTAL_SUPPLY = "0x18160ddd"
 
-ESQUEMA = {"direccion": pl.String, "simbolo": pl.String, "decimales": pl.Int64}
+MAX_DECIMALES = 36
+"""Casi todos los tokens tienen 6, 8 o 18. El estándar permite hasta 255, pero nadie los usa."""
+MAX_SIMBOLO = 32
+
+
+@dataclass(frozen=True)
+class Token:
+    """Un dato vacío (None) es que el contrato no lo da o da uno imposible."""
+
+    direccion: str
+    simbolo: str | None
+    decimales: int | None
+    suministro: int | None  # cuántas unidades mínimas existen
 
 
 def decodificar_texto(resultado: str) -> str | None:
@@ -27,6 +41,9 @@ def decodificar_texto(resultado: str) -> str | None:
 
     Casi todos los tokens devuelven un ``string`` ABI: [posición][longitud][bytes…].
     Algunos antiguos (como MKR) devuelven un ``bytes32`` fijo relleno de ceros.
+
+    Quita los caracteres que no se ven: los hay que cambian el sentido de la escritura y harían que
+    en pantalla se leyera otra cosa.
     """
     cuerpo = resultado.removeprefix("0x")
     try:
@@ -40,39 +57,34 @@ def decodificar_texto(resultado: str) -> str | None:
             return None
     except ValueError:
         return None
-    texto = crudo.decode("utf-8", errors="replace").strip()
-    return texto or None
+    visible = "".join(c for c in crudo.decode("utf-8", errors="ignore") if c.isprintable())
+    return visible.strip()[:MAX_SIMBOLO] or None
 
 
-def _entero(res: Respuesta) -> int | None:
-    valor = res.get("result")
-    if res.get("error") or not valor or valor == "0x":
+def _entero(resultado: str | None) -> int | None:
+    """Primer número de 32 bytes de la respuesta de un contrato."""
+    if resultado is None or len(resultado) < 66:
         return None
-    return int(valor, 16)
+    return int(resultado[2:66], 16)
 
 
-def _texto(res: Respuesta) -> str | None:
-    valor = res.get("result")
-    if res.get("error") or not valor or valor == "0x":
-        return None
-    return decodificar_texto(valor)
-
-
-def leer_tokens(llamar: LlamarLote, direcciones: Iterable[str]) -> pl.DataFrame:
-    """Decimales y símbolo de cada token. Si un contrato no responde, deja el valor vacío."""
+def leer_tokens(
+    llamar: LlamarLote, direcciones: Iterable[str], bloque: int | None = None
+) -> list[Token]:
+    """Metadatos de cada token, por orden de dirección."""
     lista = sorted({d.lower() for d in direcciones})
-    llamadas = [
-        ("eth_call", [{"to": d, "data": selector}, "latest"])
-        for d in lista
-        for selector in (SELECTOR_DECIMALS, SELECTOR_SYMBOL)
-    ]
-    respuestas = llamar(llamadas)
-    filas = [
-        {
-            "direccion": d,
-            "decimales": _entero(respuestas[2 * i]),
-            "simbolo": _texto(respuestas[2 * i + 1]),
-        }
-        for i, d in enumerate(lista)
-    ]
-    return pl.DataFrame(filas, schema=ESQUEMA)
+    selectores = (SELECTOR_SYMBOL, SELECTOR_DECIMALS, SELECTOR_TOTAL_SUPPLY)
+    respuestas = iter(multicall.leer(llamar, [(d, s) for d in lista for s in selectores], bloque))
+    tokens = []
+    for direccion in lista:
+        simbolo, decimales, suministro = (next(respuestas) for _ in selectores)
+        n = _entero(decimales)
+        tokens.append(
+            Token(
+                direccion=direccion,
+                simbolo=decodificar_texto(simbolo) if simbolo else None,
+                decimales=n if n is not None and n <= MAX_DECIMALES else None,
+                suministro=_entero(suministro),
+            )
+        )
+    return tokens

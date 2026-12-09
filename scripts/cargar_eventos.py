@@ -8,12 +8,11 @@ los archivos ya terminados. Al acabar compara el recuento de cada tipo de evento
 con el de los Parquet cargados. Para Aave hay que ejecutar antes reservas_aave.py.
 """
 
-import os
 import sys
 import time
 from pathlib import Path
 
-from vigia import bd
+from vigia import bd, config
 from vigia.indexer import aave, carga, masiva, mercados, morpho
 
 ABIS = {"morpho": morpho.ABI, "aave": aave.ABI}
@@ -33,10 +32,7 @@ def main() -> None:
         sys.exit(f"Indica el protocolo: {' o '.join(ABIS)}")
     protocolo = sys.argv[1]
     carpeta = Path(f"data/{protocolo}_eventos")
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        sys.exit("Falta DATABASE_URL en .env")
-    with bd.conectar(url) as con:
+    with bd.conectar(config.variable("DATABASE_URL")) as con:
         direcciones = contratos(con, protocolo)
         # La lista de archivos se fija al empezar: la descarga puede estar añadiendo más.
         archivos = sorted(carpeta.glob("eventos_*.parquet"))

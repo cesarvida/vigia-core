@@ -7,14 +7,12 @@ Genera data/mercados_morpho.parquet (todos los mercados de Base) y data/tokens.p
 """
 
 import asyncio
-import os
-import sys
 from pathlib import Path
 
 import hypersync
 import polars as pl
 
-from vigia import rpc, tokens
+from vigia import config, rpc, tokens
 from vigia.indexer import eventos as E
 from vigia.indexer import mercados as M
 
@@ -23,17 +21,12 @@ DATOS = Path("data")
 
 
 async def main() -> None:
-    token_envio = os.environ.get("ENVIO_API_TOKEN", "").strip()
-    clave_alchemy = os.environ.get("ALCHEMY_API_KEY", "").strip()
-    if not token_envio or not clave_alchemy:
-        sys.exit("Faltan ENVIO_API_TOKEN o ALCHEMY_API_KEY en .env")
-
     liq_morpho = pl.read_parquet(DATOS / "liq_morpho.parquet")
     liq_aave = pl.read_parquet(DATOS / "liq_aave.parquet")
 
     # 1. Todos los mercados de Morpho Blue en Base, desde su despliegue
     cliente = hypersync.HypersyncClient(
-        hypersync.ClientConfig(url="https://base.hypersync.xyz", api_token=token_envio)
+        hypersync.ClientConfig(url=config.HYPERSYNC, api_token=config.variable("ENVIO_API_TOKEN"))
     )
     logs = await E.descargar(cliente, M.CREATE_MARKET, 0, HASTA)
     mercados = M.a_tabla(logs)
@@ -48,8 +41,13 @@ async def main() -> None:
     # 2. Tokens: los de los mercados liquidados de Morpho y los activos de Aave
     tokens_morpho = set(con_liq["token_prestado"]) | set(con_liq["token_colateral"])
     tokens_aave = set(liq_aave["activo_colateral"]) | set(liq_aave["activo_deuda"])
-    llamar = rpc.cliente_rpc(f"https://base-mainnet.g.alchemy.com/v2/{clave_alchemy}")
-    tabla_tokens = tokens.leer_tokens(llamar, tokens_morpho | tokens_aave)
+    llamar = rpc.cliente_rpc(config.nodos())
+    leidos = tokens.leer_tokens(llamar, tokens_morpho | tokens_aave)
+    tabla_tokens = pl.DataFrame(
+        [(t.direccion, t.simbolo, t.decimales) for t in leidos],
+        schema={"direccion": pl.String, "simbolo": pl.String, "decimales": pl.Int64},
+        orient="row",
+    )
     tabla_tokens.write_parquet(DATOS / "tokens.parquet")
     sin_decimales = tabla_tokens.filter(pl.col("decimales").is_null())
     print(

@@ -8,7 +8,6 @@ data/bloques_tiempo.parquet, contrasta la hora de cada evento con esa tabla.
 """
 
 import asyncio
-import os
 import sys
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from pathlib import Path
 import hypersync
 import numpy as np
 
+from vigia import config
 from vigia.indexer import bloques as B
 from vigia.indexer import eventos as E
 from vigia.indexer import liquidaciones as L
@@ -27,11 +27,8 @@ DATOS = Path("data")
 async def main() -> None:
     desde = int(sys.argv[1]) if len(sys.argv) > 1 else DESDE
     hasta = int(sys.argv[2]) if len(sys.argv) > 2 else HASTA
-    token = os.environ.get("ENVIO_API_TOKEN", "").strip()
-    if not token:
-        sys.exit("Falta ENVIO_API_TOKEN en .env")
     cliente = hypersync.HypersyncClient(
-        hypersync.ClientConfig(url="https://base.hypersync.xyz", api_token=token)
+        hypersync.ClientConfig(url=config.HYPERSYNC, api_token=config.variable("ENVIO_API_TOKEN"))
     )
     ruta_tabla = DATOS / "bloques_tiempo.parquet"
     tabla_bloques = B.cargar(ruta_tabla) if ruta_tabla.exists() else None

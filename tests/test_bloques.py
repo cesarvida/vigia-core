@@ -1,12 +1,11 @@
-import json
 from collections.abc import Sequence
 from pathlib import Path
 
-import httpx
 import numpy as np
 import pytest
 
 from vigia.indexer import bloques as B
+from vigia.rpc import Llamada, Respuesta
 
 T0 = 1_700_000_000
 CAMBIO = 53_556_127  # bloque desde el que la cadena falsa va a 0,2 s
@@ -81,70 +80,21 @@ def test_guardar_y_cargar(tmp_path: Path) -> None:
     assert B.cargar(ruta).equals(tabla)
 
 
-def _rpc_falso(peticion: httpx.Request) -> httpx.Response:
-    lote = json.loads(peticion.content)
-    return httpx.Response(
-        200,
-        json=[
-            {
-                "jsonrpc": "2.0",
-                "id": p["id"],
-                "result": {"timestamp": hex(ts_real(int(p["params"][0], 16)))},
-            }
-            for p in lote
-        ],
-    )
+def test_lector_rpc() -> None:
+    def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        assert all(m == "eth_getBlockByNumber" for m, _ in llamadas)
+        return [{"result": {"timestamp": hex(ts_real(int(p[0], 16)))}} for _, p in llamadas]
 
-
-def test_lector_rpc_lee_por_lotes() -> None:
-    leer = B.lector_rpc(
-        "https://rpc.ejemplo/v2/CLAVE", lote=3, transport=httpx.MockTransport(_rpc_falso)
-    )
     bloques = [10, 20, 30, 40, 50]
-    assert leer(bloques) == {b: ts_real(b) for b in bloques}
+    assert B.lector_rpc(llamar)(bloques) == {b: ts_real(b) for b in bloques}
 
 
-def test_lector_rpc_no_filtra_la_clave_en_errores() -> None:
-    esperas: list[float] = []
-    transporte = httpx.MockTransport(lambda r: httpx.Response(429))
-    leer = B.lector_rpc(
-        "https://rpc.ejemplo/v2/CLAVE-SECRETA",
-        reintentos=3,
-        espera=esperas.append,
-        transport=transporte,
-    )
-    with pytest.raises(RuntimeError) as e:
-        leer([1, 2])
-    assert "CLAVE-SECRETA" not in str(e.value)
-    assert esperas == [1.0, 2.0, 4.0]  # espera exponencial antes de rendirse
+@pytest.mark.parametrize("respuesta", [{"result": None}, {"error": {"code": -32000}}])
+def test_bloque_que_no_existe_da_error(respuesta: Respuesta) -> None:
+    def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        return [respuesta]
 
-
-def test_lector_rpc_reintenta_solo_los_bloques_limitados() -> None:
-    """Alchemy responde 200 pero marca con 429 algunos elementos del lote."""
-    pedidos: list[list[int]] = []
-
-    def rpc(peticion: httpx.Request) -> httpx.Response:
-        lote = json.loads(peticion.content)
-        pedidos.append([int(p["params"][0], 16) for p in lote])
-        primera = len(pedidos) == 1
-        return httpx.Response(
-            200,
-            json=[
-                {"jsonrpc": "2.0", "id": p["id"], "error": {"code": 429, "message": "lento"}}
-                if primera and int(p["params"][0], 16) % 2 == 0
-                else {
-                    "jsonrpc": "2.0",
-                    "id": p["id"],
-                    "result": {"timestamp": hex(ts_real(int(p["params"][0], 16)))},
-                }
-                for p in lote
-            ],
-        )
-
-    esperas: list[float] = []
-    leer = B.lector_rpc(
-        "https://rpc.ejemplo", espera=esperas.append, transport=httpx.MockTransport(rpc)
-    )
-    assert leer([1, 2, 3, 4]) == {b: ts_real(b) for b in [1, 2, 3, 4]}
-    assert pedidos == [[1, 2, 3, 4], [2, 4]]
-    assert esperas == [1.0]
+    with pytest.raises(RuntimeError, match="no devolvió el bloque 10"):
+        B.lector_rpc(llamar)([10])
+    with pytest.raises(RuntimeError, match="bloque definitivo"):
+        B.ultimo_definitivo(llamar)

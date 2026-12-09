@@ -14,6 +14,7 @@ Aave emite eventos desde dos clases de contrato:
 from collections.abc import Iterable
 from pathlib import Path
 
+from vigia import multicall
 from vigia.config import BASE
 from vigia.indexer import abi, vistas
 from vigia.indexer.eventos import Evento, a_direccion, palabras
@@ -45,14 +46,7 @@ EVENTOS_ATOKEN = ("BalanceTransfer",)
 
 def leer_pool(llamar: LlamarLote, llamadas: list[str], bloque: int | None = None) -> list[str]:
     """Resultados (hex) de varias llamadas de lectura al Pool, en ``bloque`` o en el último."""
-    momento = "latest" if bloque is None else hex(bloque)
-    respuestas = llamar([("eth_call", [{"to": POOL, "data": d}, momento]) for d in llamadas])
-    resultados = []
-    for r in respuestas:
-        if r.get("error") or not r.get("result") or r["result"] == "0x":
-            raise RuntimeError(f"El Pool de Aave no respondió: {r.get('error')}")
-        resultados.append(str(r["result"]))
-    return resultados
+    return multicall.leer_todas(llamar, [(POOL, d) for d in llamadas], bloque)
 
 
 def reservas(llamar: LlamarLote) -> list[str]:

@@ -117,20 +117,20 @@ def leer_reservas(llamar: LlamarLote, bloque: int) -> list[Reserva]:
     mapas = de_cada_activo("getConfiguration(address)")
     atokens = de_cada_activo("getReserveAToken(address)")
     deudas = de_cada_activo("getReserveVariableDebtToken(address)")
-    tokens = {f["direccion"]: f for f in leer_tokens(llamar, por_id.values()).to_dicts()}
+    tokens = {t.direccion: t for t in leer_tokens(llamar, por_id.values(), bloque)}
     resultado = []
     for (i, activo), mapa, atoken, deuda in zip(
         por_id.items(), mapas, atokens, deudas, strict=True
     ):
         datos: dict[str, Any] = decodificar_mapa(int(mapa, 16))
         token = tokens[activo]
-        if token["decimales"] != datos["decimals"]:
+        if token.decimales != datos["decimals"]:
             raise RuntimeError(f"Decimales distintos en Aave y en el token {activo}")
         resultado.append(
             Reserva(
                 asset=activo,
                 reserve_id=i,
-                symbol=token["simbolo"] or activo,
+                symbol=token.simbolo or activo,
                 a_token=a_direccion(atoken),
                 debt_token=a_direccion(deuda),
                 **datos,

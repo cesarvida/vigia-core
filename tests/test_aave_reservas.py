@@ -1,15 +1,15 @@
 """Tests de las reglas de riesgo de Aave."""
 
-from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
+from ayudas import nodo_falso, palabra, texto_abi
 
 from vigia import tokens
 from vigia.bd import Conexion
 from vigia.indexer import aave_reservas as R
 from vigia.indexer import abi
-from vigia.rpc import Llamada, LlamarLote, Respuesta
+from vigia.rpc import LlamarLote
 
 # Mapas de bits reales del Pool de Aave V3 en Base, bloque 67.333.505.
 CBBTC = 0x100000000000000000000003E8000000FA000000009613888508296820D01FA4
@@ -61,47 +61,39 @@ ATOKEN = "0x" + "a1" * 20
 DEUDA = "0x" + "d1" * 20
 
 
-def rpc_falso(decimales_token: int) -> LlamarLote:
+def pool(decimales_token: int) -> LlamarLote:
     """Aave con un activo (cbBTC), otro retirado y un e-Mode; responde según la función."""
-
-    def palabra(valor: int | str) -> str:
-        return (f"{valor:x}" if isinstance(valor, int) else valor[2:]).rjust(64, "0")
-
-    texto = palabra(32) + palabra(5) + b"cbBTC".hex().ljust(64, "0")
     fijas = {
         "getReservesCount()": palabra(2),
         "getConfiguration(address)": palabra(CBBTC),
         "getReserveAToken(address)": palabra(ATOKEN),
         "getReserveVariableDebtToken(address)": palabra(DEUDA),
-        "getEModeCategoryLabel(uint8)": texto,
         "getIsEModeCategoryIsolated(uint8)": palabra(1),
         "getEModeCategoryCollateralBitmap(uint8)": palabra(1),
         "getEModeCategoryBorrowableBitmap(uint8)": palabra(0),
         "getEModeCategoryLtvzeroBitmap(uint8)": palabra(0),
     }
-    por_selector = {abi.selector(f): r for f, r in fijas.items()}
-    por_selector[tokens.SELECTOR_DECIMALS] = palabra(decimales_token)
-    por_selector[tokens.SELECTOR_SYMBOL] = texto
+    por_selector = {abi.selector(f): "0x" + r for f, r in fijas.items()}
+    por_selector[abi.selector("getEModeCategoryLabel(uint8)")] = texto_abi("cbBTC")
+    por_selector[tokens.SELECTOR_SYMBOL] = texto_abi("cbBTC")
+    por_selector[tokens.SELECTOR_DECIMALS] = "0x" + palabra(decimales_token)
+    por_selector[tokens.SELECTOR_TOTAL_SUPPLY] = "0x" + palabra(10**15)
 
-    def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
-        respuestas: list[Respuesta] = []
-        for _, params in llamadas:
-            datos: str = params[0]["data"]
-            funcion, argumento = datos[:10], int(datos[10:] or "0", 16)
-            if funcion == abi.selector("getReserveAddressById(uint16)"):
-                r = palabra(ACTIVO if argumento == 0 else 0)
-            elif funcion == abi.selector("getEModeCategoryCollateralConfig(uint8)"):
-                r = "".join(map(palabra, (8200, 8500, 10400) if argumento == 7 else (0, 0, 0)))
-            else:
-                r = por_selector[funcion]
-            respuestas.append({"result": "0x" + r})
-        return respuestas
+    def responder(_contrato: str, datos: str) -> str:
+        funcion, argumento = datos[:10], int(datos[10:] or "0", 16)
+        if funcion == abi.selector("getReserveAddressById(uint16)"):
+            return "0x" + palabra(ACTIVO if argumento == 0 else 0)
+        if funcion == abi.selector("getEModeCategoryCollateralConfig(uint8)"):
+            return "0x" + "".join(
+                map(palabra, (8200, 8500, 10400) if argumento == 7 else (0, 0, 0))
+            )
+        return por_selector[funcion]
 
-    return llamar
+    return nodo_falso(responder)
 
 
 def test_leer_reservas_y_emodes() -> None:
-    llamar = rpc_falso(decimales_token=8)
+    llamar = pool(decimales_token=8)
     [reserva] = R.leer_reservas(llamar, 1)
     assert (reserva.asset, reserva.symbol, reserva.decimals) == (ACTIVO, "cbBTC", 8)
     assert (reserva.a_token, reserva.debt_token) == (ATOKEN, DEUDA)
@@ -113,11 +105,11 @@ def test_leer_reservas_y_emodes() -> None:
 def test_decimales_distintos_dan_error() -> None:
     """Con los decimales mal, todos los importes saldrían multiplicados o divididos por 10^n."""
     with pytest.raises(RuntimeError, match="Decimales"):
-        R.leer_reservas(rpc_falso(decimales_token=18), 1)
+        R.leer_reservas(pool(decimales_token=18), 1)
 
 
 def test_guardar_solo_lo_que_cambia(con: Conexion) -> None:
-    llamar = rpc_falso(decimales_token=8)
+    llamar = pool(decimales_token=8)
     [reserva] = R.leer_reservas(llamar, 1)
     assert R.guardar(con, [reserva], 100, 1_700_000_000) == 1
     assert R.guardar(con, [reserva], 101, 1_700_000_001) == 0  # igual: no se repite

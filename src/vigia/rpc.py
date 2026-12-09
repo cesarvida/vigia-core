@@ -1,9 +1,11 @@
-"""Llamadas JSON-RPC en lote a un nodo de Ethereum/Base, con reintentos ante límites de velocidad.
+"""Llamadas JSON-RPC en lote a un nodo de Ethereum/Base, con reintentos y nodos de respaldo.
 
-Un lote JSON-RPC envía varias preguntas en una sola petición HTTP. Los proveedores gratuitos
-(Alchemy) limitan las unidades de cómputo por segundo: cuando se superan, responden 429, a veces
-para todo el lote y a veces solo para algunos elementos. En ambos casos se reintentan solo los
-elementos pendientes, con espera exponencial.
+Un lote JSON-RPC envía varias preguntas en una sola petición HTTP. Puede fallar de tres maneras:
+- Un fallo pasajero: se corta la red, el servidor está caído (5xx) o le hemos hecho demasiadas
+  peticiones (429, a veces solo en algunos elementos del lote). Se reintenta lo que falte,
+  esperando cada vez el doble.
+- El nodo no nos acepta (401, 403...): no sirve de nada insistir, se pasa al siguiente.
+- El contrato falla (*revert*). No es culpa del nodo: se devuelve tal cual y decide quien llama.
 
 La URL puede contener una clave de API: nunca se incluye en los mensajes de error.
 """
@@ -14,7 +16,8 @@ from typing import Any
 
 import httpx
 
-LIMITE_PETICIONES = 429  # código HTTP y JSON-RPC de «demasiadas peticiones»
+HTTP_PASAJEROS = {408, 429}  # además de todos los 5xx
+LIMITE_PETICIONES = {429, -32005}  # códigos JSON-RPC: el de Alchemy y el del estándar
 
 Llamada = tuple[str, list[Any]]
 """(método, parámetros), por ejemplo ("eth_getBlockByNumber", ["0x10", False])."""
@@ -25,8 +28,39 @@ Respuesta = dict[str, Any]
 LlamarLote = Callable[[Sequence[Llamada]], list[Respuesta]]
 
 
+class _FalloPasajero(Exception):
+    """Puede arreglarse solo: se reintenta."""
+
+
+class _NodoNoSirve(Exception):
+    """El nodo rechaza la petición: insistir no sirve de nada."""
+
+
+def _enviar(
+    cliente: httpx.Client, url: str, ids: Sequence[int], llamadas: Sequence[Llamada]
+) -> list[Respuesta]:
+    cuerpo = [
+        {"jsonrpc": "2.0", "id": i, "method": llamadas[i][0], "params": llamadas[i][1]} for i in ids
+    ]
+    try:
+        r = cliente.post(url, json=cuerpo)
+    except httpx.HTTPError as e:
+        raise _FalloPasajero(f"fallo de red ({type(e).__name__})") from None
+    if r.status_code in HTTP_PASAJEROS or r.is_server_error:
+        raise _FalloPasajero(f"el nodo respondió {r.status_code}")
+    if r.is_error:
+        raise _NodoNoSirve(f"el nodo respondió {r.status_code}")
+    try:
+        datos = r.json()
+    except ValueError:
+        raise _FalloPasajero("el nodo no respondió con JSON") from None
+    if not isinstance(datos, list):  # un error que afecta a todo el lote
+        raise _FalloPasajero("el nodo no respondió con una lista")
+    return [d for d in datos if isinstance(d, dict)]
+
+
 def cliente_rpc(
-    url: str,
+    nodos: str | Sequence[str],
     lote: int = 20,
     timeout: float = 30.0,
     reintentos: int = 6,
@@ -36,49 +70,59 @@ def cliente_rpc(
 ) -> LlamarLote:
     """Devuelve una función que ejecuta llamadas en lotes y las responde en el mismo orden.
 
-    Los errores que no son de velocidad (por ejemplo, un contrato que revierte) se devuelven
-    tal cual en la respuesta de ese elemento: decide quien llama.
+    ``nodos`` son las URL de los nodos, por orden de preferencia: a uno se le pregunta solo lo que
+    no hayan podido responder los anteriores, tras todos sus reintentos.
     ``espera`` y ``transport`` solo se cambian en los tests, para no dormir ni usar la red.
     """
+    urls = [nodos] if isinstance(nodos, str) else list(nodos)
 
-    def enviar(cliente: httpx.Client, ids: Sequence[int], llamadas: Sequence[Llamada]) -> Any:
-        cuerpo = [
-            {"jsonrpc": "2.0", "id": i, "method": m, "params": p}
-            for i, (m, p) in zip(ids, llamadas, strict=True)
-        ]
-        try:
-            r = cliente.post(url, json=cuerpo)
-        except httpx.HTTPError as e:
-            raise RuntimeError(f"Fallo de red en la llamada RPC: {type(e).__name__}") from None
-        if r.status_code == LIMITE_PETICIONES:
-            return None
-        if r.is_error:
-            raise RuntimeError(f"El RPC respondió {r.status_code}")
-        return r.json()
+    def preguntar(
+        cliente: httpx.Client,
+        url: str,
+        ids: Sequence[int],
+        llamadas: Sequence[Llamada],
+        respuestas: dict[int, Respuesta],
+    ) -> str:
+        """Le pregunta a un nodo lo que falte y apunta lo que responda en ``respuestas``.
+
+        Devuelve el último fallo, o un texto vacío si ya está todo respondido.
+        """
+        fallo = ""
+        for intento in range(reintentos + 1):
+            if intento:
+                espera(pausa_base * 2 ** (intento - 1))
+            faltan = {i for i in ids if i not in respuestas}
+            try:
+                datos = _enviar(cliente, url, sorted(faltan), llamadas)
+            except _NodoNoSirve as e:
+                return str(e)
+            except _FalloPasajero as e:
+                fallo = str(e)
+                continue
+            fallo = "respuesta incompleta"
+            for res in datos:
+                error = res.get("error")
+                if isinstance(error, dict) and error.get("code") in LIMITE_PETICIONES:
+                    fallo = "límite de peticiones"
+                elif res.get("id") in faltan and (error or "result" in res):
+                    respuestas[res["id"]] = res
+            if all(i in respuestas for i in ids):
+                return ""
+        return fallo
 
     def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
         respuestas: dict[int, Respuesta] = {}
         with httpx.Client(timeout=timeout, transport=transport) as cliente:
             for inicio in range(0, len(llamadas), lote):
-                pendientes = list(range(inicio, min(inicio + lote, len(llamadas))))
-                for intento in range(reintentos + 1):
-                    datos = enviar(cliente, pendientes, [llamadas[i] for i in pendientes])
-                    limitados = pendientes if datos is None else []
-                    for res in datos or []:
-                        error = res.get("error")
-                        if error and error.get("code") == LIMITE_PETICIONES:
-                            limitados.append(int(res["id"]))
-                        else:
-                            respuestas[int(res["id"])] = res
-                    if not limitados:
+                ids = range(inicio, min(inicio + lote, len(llamadas)))
+                fallos = []
+                for url in urls:
+                    fallo = preguntar(cliente, url, ids, llamadas, respuestas)
+                    if not fallo:
                         break
-                    if intento == reintentos:
-                        raise RuntimeError(
-                            f"Límite de peticiones del RPC: {len(limitados)} llamadas sin "
-                            f"respuesta tras {reintentos} reintentos"
-                        )
-                    espera(pausa_base * 2**intento)
-                    pendientes = limitados
+                    fallos.append(fallo)
+                else:
+                    raise RuntimeError(f"Ningún nodo respondió a la llamada: {'; '.join(fallos)}")
         return [respuestas[i] for i in range(len(llamadas))]
 
     return llamar

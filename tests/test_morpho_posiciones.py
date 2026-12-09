@@ -1,11 +1,10 @@
 """Tests de la reconstrucción de posiciones de Morpho Blue."""
 
-from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
+from ayudas import nodo_falso, palabra, siempre
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -13,7 +12,7 @@ from vigia.bd import Conexion
 from vigia.indexer import morpho
 from vigia.indexer import morpho_posiciones as P
 from vigia.indexer.mercados import WAD
-from vigia.rpc import Llamada, Respuesta
+from vigia.rpc import Llamada
 
 MERCADO = b"\xfa" * 32
 ANA = b"\xa1" * 20
@@ -51,32 +50,33 @@ def test_interes_compuesto() -> None:
 
 
 def test_lee_estados_y_tasas() -> None:
-    struct = "".join(f"{v:064x}" for v in (900, 901, 700, 701, 1_700_000_000, 0))
+    struct = "".join(map(palabra, (900, 901, 700, 701, 1_700_000_000, 0)))
     irm = b"\x46" * 20
     sin_irm = b"\xfb" * 32
+    tasas_pedidas: list[str] = []
+
+    def contratos(contrato: str, datos: str) -> str:
+        if contrato == "0x" + irm.hex():
+            tasas_pedidas.append(datos)
+            return "0x" + palabra(55)
+        return "0x" + struct
+
     pedidas: list[Llamada] = []
-
-    def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
-        pedidas.extend(llamadas)
-        return [
-            {"result": "0x" + (f"{55:064x}" if p[0]["to"] == "0x" + irm.hex() else struct)}
-            for _, p in llamadas
-        ]
-
+    llamar = nodo_falso(contratos, pedidas)
     estados = P.leer_estados(llamar, [MERCADO, sin_irm], 16)
     assert estados[MERCADO] == P.EstadoMercado(P.DeudaMercado(700, 701), 1_700_000_000, struct)
     params = {MERCADO: (irm, "0" * 320), sin_irm: (P.SIN_IRM, "0" * 320)}
     assert P.leer_tasas(llamar, params, estados, 16) == {MERCADO: 55, sin_irm: 0}
+    assert len(pedidas) == 2  # una llamada para los estados y otra para las tasas
     assert all(p[1] == "0x10" for _, p in pedidas)
-    assert len(pedidas) == 3  # al mercado sin IRM no se le pregunta la tasa
-    assert pedidas[2][1][0]["data"] == P.TASA + "0" * 320 + struct
+    # Al mercado sin IRM no se le pregunta la tasa.
+    assert tasas_pedidas == [P.TASA + "0" * 320 + struct]
 
 
 def test_contrato_que_no_responde_da_error() -> None:
-    respuestas: list[Respuesta] = [{"result": "0x"}, {"error": {"code": 3}}]
-    for respuesta in respuestas:
+    for respuesta in (None, "0x", "0x" + palabra(1)):
         with pytest.raises(RuntimeError, match="no respondió"):
-            P.leer_estados(Mock(return_value=[respuesta]), [MERCADO], 1)
+            P.leer_estados(nodo_falso(siempre(respuesta)), [MERCADO], 1)
 
 
 def insertar(con: Conexion, nombre: str, bloque: int, **valores: Any) -> None:

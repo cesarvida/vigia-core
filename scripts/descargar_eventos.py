@@ -12,24 +12,16 @@ La primera vez, Morpho (25,8 millones) tarda algo más de 3 horas.
 """
 
 import asyncio
-import os
 import sys
 import time
 from pathlib import Path
 
 import hypersync
 
-from vigia import rpc
+from vigia import config, rpc
 from vigia.indexer import aave, bloques, masiva, morpho
 
 ABIS = {"morpho": morpho.ABI, "aave": aave.ABI}
-
-
-def variable(nombre: str) -> str:
-    valor = os.environ.get(nombre, "").strip()
-    if not valor:
-        sys.exit(f"Falta {nombre} en .env")
-    return valor
 
 
 async def main() -> None:
@@ -39,14 +31,14 @@ async def main() -> None:
     carpeta = Path(f"data/{protocolo}_eventos")
     cliente = hypersync.HypersyncClient(
         hypersync.ClientConfig(
-            url="https://base.hypersync.xyz",
-            api_token=variable("ENVIO_API_TOKEN"),
+            url=config.HYPERSYNC,
+            api_token=config.variable("ENVIO_API_TOKEN"),
             # Con 30 s y 12 reintentos (por defecto), un rato de Internet lento corta la descarga.
             http_req_timeout_millis=180_000,
             max_num_retries=50,
         )
     )
-    llamar = rpc.cliente_rpc(f"https://base-mainnet.g.alchemy.com/v2/{variable('ALCHEMY_API_KEY')}")
+    llamar = rpc.cliente_rpc(config.nodos())
     hasta = min(await cliente.get_height(), bloques.ultimo_definitivo(llamar)[0])
     if len(sys.argv) > 2:
         hasta = min(hasta, int(sys.argv[2]))

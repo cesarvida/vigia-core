@@ -1,35 +1,19 @@
-from collections.abc import Sequence
-
 import pytest
+from ayudas import nodo_falso, palabra, siempre
 
 from vigia.indexer import aave, abi
-from vigia.rpc import Llamada, Respuesta
 
 ACTIVOS = ["0x" + "11" * 20, "0x" + "22" * 20]
 ATOKENS = ["0x" + "a1" * 20, "0x" + "a2" * 20]
 
 
-def palabra(valor: int | str) -> str:
-    if isinstance(valor, int):
-        return f"{valor:064x}"
-    return valor.removeprefix("0x").rjust(64, "0")
-
-
-def rpc_falso(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+def pool(contrato: str, datos: str) -> str:
     """Responde como el Pool: la lista de activos y el aToken de cada uno."""
-    respuestas: list[Respuesta] = []
-    for metodo, params in llamadas:
-        assert metodo == "eth_call"
-        assert params[0]["to"] == aave.POOL
-        datos: str = params[0]["data"]
-        if datos == abi.selector("getReservesList()"):
-            lista = [palabra(32), palabra(len(ACTIVOS)), *map(palabra, ACTIVOS)]
-            respuestas.append({"result": "0x" + "".join(lista)})
-        else:
-            assert datos[:10] == abi.selector("getReserveAToken(address)")
-            i = [palabra(a) for a in ACTIVOS].index(datos[10:])
-            respuestas.append({"result": "0x" + palabra(ATOKENS[i])})
-    return respuestas
+    assert contrato == aave.POOL.lower()
+    if datos == abi.selector("getReservesList()"):
+        return "0x" + palabra(32) + palabra(len(ACTIVOS)) + "".join(map(palabra, ACTIVOS))
+    assert datos[:10] == abi.selector("getReserveAToken(address)")
+    return "0x" + palabra(ATOKENS[[palabra(a) for a in ACTIVOS].index(datos[10:])])
 
 
 def test_selector_conocido() -> None:
@@ -37,18 +21,14 @@ def test_selector_conocido() -> None:
 
 
 def test_reservas_y_atokens() -> None:
-    assert aave.reservas(rpc_falso) == ACTIVOS
-    assert aave.atokens(rpc_falso) == dict(zip(ACTIVOS, ATOKENS, strict=True))
+    assert aave.reservas(nodo_falso(pool)) == ACTIVOS
+    assert aave.atokens(nodo_falso(pool)) == dict(zip(ACTIVOS, ATOKENS, strict=True))
 
 
-def test_error_del_rpc_no_se_ignora() -> None:
+def test_un_fallo_del_pool_no_se_ignora() -> None:
     """Si faltara un aToken, se perderían sus traspasos sin darnos cuenta."""
-
-    def roto(llamadas: Sequence[Llamada]) -> list[Respuesta]:
-        return [{"error": {"code": 3, "message": "execution reverted"}} for _ in llamadas]
-
-    with pytest.raises(RuntimeError, match="Pool de Aave"):
-        aave.atokens(roto)
+    with pytest.raises(RuntimeError, match="no respondió"):
+        aave.atokens(nodo_falso(siempre(None)))
 
 
 def test_filtro_pide_el_pool_y_los_atokens() -> None:

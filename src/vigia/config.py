@@ -9,6 +9,10 @@ import os
 BASE = 8453
 """Identificador de la red Base (*chain id*). Cada fila de la base de datos dice de qué red es."""
 
+HYPERSYNC = "https://base.hypersync.xyz"
+RPC_RESPALDO = "https://base-rpc.publicnode.com"
+"""Nodo público y sin clave, por si falla Alchemy. Solo guarda el estado de los últimos bloques."""
+
 
 def variable(nombre: str) -> str:
     """Valor de una variable de entorno obligatoria. Si falta, el programa termina."""
@@ -16,3 +20,8 @@ def variable(nombre: str) -> str:
     if not valor:
         raise SystemExit(f"Falta {nombre} en .env")
     return valor
+
+
+def nodos() -> list[str]:
+    """Nodos de Base a los que preguntar, por orden de preferencia. Llevan la clave en la URL."""
+    return [f"https://base-mainnet.g.alchemy.com/v2/{variable('ALCHEMY_API_KEY')}", RPC_RESPALDO]

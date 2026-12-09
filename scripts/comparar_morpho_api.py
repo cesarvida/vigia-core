@@ -10,17 +10,15 @@ La API no publica los AccrueInterest, así que esos no se comparan aquí. Morpho
 retirará su API GraphQL el 31-01-2027: después de esa fecha este script dejará de funcionar.
 """
 
-import os
 import sys
 from datetime import UTC, datetime
 
 import httpx
 
-from vigia import bd
+from vigia import bd, config
 from vigia.indexer import vistas
 
 API = "https://api.morpho.org/graphql"
-BASE = 8453
 TOLERANCIA = 0.01
 TIPOS = {  # evento del contrato → nombre en la API
     "Supply": "Supply",
@@ -36,7 +34,7 @@ TIPOS = {  # evento del contrato → nombre en la API
 def contar_en_api(corte: int) -> dict[str, int]:
     """Eventos de cada tipo con marca de tiempo anterior a ``corte`` (segundos Unix)."""
     partes = [
-        f"{evento}: marketTransactions(first: 1, where: {{chainId_in: [{BASE}], "
+        f"{evento}: marketTransactions(first: 1, where: {{chainId_in: [{config.BASE}], "
         f"type_in: [{tipo}], timestamp_lte: {corte - 1}}}) {{ pageInfo {{ countTotal }} }}"
         for evento, tipo in TIPOS.items()
     ]
@@ -58,10 +56,7 @@ def contar_en_bd(con: bd.Conexion, corte: int) -> dict[str, int]:
 
 
 def main() -> None:
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        sys.exit("Falta DATABASE_URL en .env")
-    with bd.conectar(url) as con:
+    with bd.conectar(config.variable("DATABASE_URL")) as con:
         fila = con.execute("SELECT max(ts) FROM events_raw").fetchone()
         if fila is None or fila[0] is None:
             sys.exit("La base de datos no tiene eventos")

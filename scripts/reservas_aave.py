@@ -11,7 +11,7 @@ Sin DATABASE_URL solo muestra las tablas.
 import os
 import sys
 
-from vigia import bd, rpc
+from vigia import bd, config, rpc
 from vigia.indexer import aave, abi, bloques
 from vigia.indexer import aave_reservas as R
 from vigia.indexer.eventos import a_direccion, palabras
@@ -41,10 +41,7 @@ def contrastar(llamar: rpc.LlamarLote, reservas: list[R.Reserva], bloque: int) -
 
 
 def main() -> None:
-    clave = os.environ.get("ALCHEMY_API_KEY", "").strip()
-    if not clave:
-        sys.exit("Falta ALCHEMY_API_KEY en .env")
-    llamar = rpc.cliente_rpc(f"https://base-mainnet.g.alchemy.com/v2/{clave}")
+    llamar = rpc.cliente_rpc(config.nodos())
     bloque, ts = bloques.ultimo_definitivo(llamar)
     reservas = R.leer_reservas(llamar, bloque)
     emodes = R.leer_emodes(llamar, bloque)

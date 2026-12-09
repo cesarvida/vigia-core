@@ -9,14 +9,13 @@ las cantidades como texto (enteros exactos en unidades mínimas).
 """
 
 import json
-import os
 import sys
 from collections import Counter
 from pathlib import Path
 
 import polars as pl
 
-from vigia import bd, rpc
+from vigia import bd, config, rpc
 from vigia.indexer import bloques
 from vigia.indexer import morpho_posiciones as P
 
@@ -29,14 +28,10 @@ def main() -> None:
     bloque = int(sys.argv[1])
     if bloque >= json.loads(PROGRESO.read_text(encoding="utf-8"))["siguiente_bloque"]:
         sys.exit(f"Los eventos descargados no llegan al bloque {bloque:,}")
-    url, clave = (os.environ.get(v, "").strip() for v in ("DATABASE_URL", "ALCHEMY_API_KEY"))
-    if not url or not clave:
-        sys.exit("Faltan DATABASE_URL o ALCHEMY_API_KEY en .env")
-    rpc_url = f"https://base-mainnet.g.alchemy.com/v2/{clave}"
-    llamar = rpc.cliente_rpc(rpc_url)
-    ts = bloques.lector_rpc(rpc_url)([bloque])[bloque]
+    llamar = rpc.cliente_rpc(config.nodos())
+    ts = bloques.lector_rpc(llamar)([bloque])[bloque]
 
-    with bd.conectar(url) as con:
+    with bd.conectar(config.variable("DATABASE_URL")) as con:
         if con.execute("SELECT 1 FROM morpho.position_changes LIMIT 1").fetchone() is None:
             sys.exit("No hay eventos de Morpho en la base de datos")
         print("Sumando los movimientos de cada usuario...", flush=True)

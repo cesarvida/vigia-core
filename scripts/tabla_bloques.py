@@ -6,11 +6,11 @@ Uso (desde la raíz de vigia-core):
 Por defecto cubre el periodo analizado en el plan (26-sep a 27-nov-2026).
 """
 
-import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from vigia import config, rpc
 from vigia.indexer import bloques as B
 
 DESDE, HASTA = 51_810_776, 62_760_776
@@ -24,11 +24,7 @@ def fecha(ts: int) -> str:
 def main() -> None:
     desde = int(sys.argv[1]) if len(sys.argv) > 1 else DESDE
     hasta = int(sys.argv[2]) if len(sys.argv) > 2 else HASTA
-    clave = os.environ.get("ALCHEMY_API_KEY", "").strip()
-    if not clave:
-        sys.exit("Falta ALCHEMY_API_KEY en .env")
-
-    leer = B.lector_rpc(f"https://base-mainnet.g.alchemy.com/v2/{clave}")
+    leer = B.lector_rpc(rpc.cliente_rpc(config.nodos()))
     tabla = B.construir_tabla(leer, desde, hasta)
     B.guardar(tabla, RUTA)
 

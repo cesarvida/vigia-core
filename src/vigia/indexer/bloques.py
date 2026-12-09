@@ -12,13 +12,12 @@ La tabla se construye con un muestreo adaptativo:
 
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from vigia.rpc import LlamarLote, cliente_rpc
+from vigia.rpc import LlamarLote
 
 LectorMarcas = Callable[[Sequence[int]], dict[int, int]]
 """Recibe números de bloque y devuelve {bloque: marca de tiempo Unix en segundos}."""
@@ -26,12 +25,8 @@ LectorMarcas = Callable[[Sequence[int]], dict[int, int]]
 ESQUEMA = {"bloque": pl.Int64, "ts": pl.Int64}
 
 
-def lector_rpc(url: str, **opciones: Any) -> LectorMarcas:
-    """Lector de marcas de tiempo con ``eth_getBlockByNumber`` en lotes JSON-RPC.
-
-    ``opciones`` se pasan a :func:`vigia.rpc.cliente_rpc` (tamaño de lote, reintentos…).
-    """
-    llamar = cliente_rpc(url, **opciones)
+def lector_rpc(llamar: LlamarLote) -> LectorMarcas:
+    """Lector de marcas de tiempo con ``eth_getBlockByNumber`` en lotes JSON-RPC."""
 
     def leer(bloques: Sequence[int]) -> dict[int, int]:
         respuestas = llamar([("eth_getBlockByNumber", [hex(b), False]) for b in bloques])

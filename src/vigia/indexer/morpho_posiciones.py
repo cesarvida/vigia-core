@@ -15,6 +15,7 @@ Las operaciones y los redondeos son los de ``MathLib.sol``, ``SharesMathLib.sol`
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from vigia import multicall
 from vigia.bd import Conexion
 from vigia.indexer import abi, morpho
 from vigia.indexer.eventos import palabras
@@ -110,31 +111,18 @@ def deudas(con: Conexion, bloque: int) -> dict[bytes, DeudaMercado]:
     return {bytes(m): DeudaMercado(int(a), int(p)) for m, a, p in filas}
 
 
-def _llamar(
-    llamar: LlamarLote, llamadas: Sequence[tuple[str, str]], bloque: int, palabras_min: int
-) -> list[str]:
-    """Resultados (hex, sin 0x) de varias lecturas (contrato, datos) en ``bloque``."""
-    respuestas = llamar([("eth_call", [{"to": a, "data": d}, hex(bloque)]) for a, d in llamadas])
-    resultados = []
-    for (contrato, _), r in zip(llamadas, respuestas, strict=True):
-        resultado = str(r.get("result") or "").removeprefix("0x")
-        if r.get("error") or len(resultado) < 64 * palabras_min:
-            raise RuntimeError(f"El contrato {contrato} no respondió: {r.get('error')}")
-        resultados.append(resultado)
-    return resultados
-
-
 def leer_estados(
     llamar: LlamarLote, mercados: Sequence[bytes], bloque: int
 ) -> dict[bytes, EstadoMercado]:
     """Estado de cada mercado según el contrato."""
-    resultados = _llamar(
-        llamar, [(morpho.DIRECCION, MERCADO + m.hex()) for m in mercados], bloque, 6
-    )
+    lecturas = [(morpho.DIRECCION, MERCADO + m.hex()) for m in mercados]
+    resultados = multicall.leer_todas(llamar, lecturas, bloque, palabras_min=6)
     estados = {}
     for m, resultado in zip(mercados, resultados, strict=True):
         _, _, activos, participaciones, actualizado, _ = (int(p, 16) for p in palabras(resultado))
-        estados[m] = EstadoMercado(DeudaMercado(activos, participaciones), actualizado, resultado)
+        estados[m] = EstadoMercado(
+            DeudaMercado(activos, participaciones), actualizado, resultado.removeprefix("0x")
+        )
     return estados
 
 
@@ -161,12 +149,10 @@ def leer_tasas(
 ) -> dict[bytes, int]:
     """Tasa de interés por segundo (en WAD) desde la última vez que se apuntaron intereses."""
     con_irm = [m for m in estados if params[m][0] != SIN_IRM]
-    resultados = _llamar(
-        llamar,
-        [("0x" + params[m][0].hex(), TASA + params[m][1] + estados[m].palabras) for m in con_irm],
-        bloque,
-        1,
-    )
+    lecturas = [
+        ("0x" + params[m][0].hex(), TASA + params[m][1] + estados[m].palabras) for m in con_irm
+    ]
+    resultados = multicall.leer_todas(llamar, lecturas, bloque)
     tasas = dict.fromkeys(estados, 0)
     tasas |= {m: int(r, 16) for m, r in zip(con_irm, resultados, strict=True)}
     return tasas
