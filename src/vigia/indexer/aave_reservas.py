@@ -18,6 +18,7 @@ from typing import Any
 
 from vigia import multicall
 from vigia.bd import Conexion
+from vigia.config import BASE
 from vigia.indexer import aave, abi
 from vigia.indexer.eventos import a_direccion, palabras
 from vigia.rpc import LlamarLote
@@ -221,7 +222,7 @@ def guardar(con: Conexion, filas: Sequence[Reserva] | Sequence[EMode], bloque: i
     columnas = [f.name for f in fields(filas[0])]
     clave, lista = columnas[0], ", ".join(columnas)
     ultimas = con.execute(
-        f"SELECT DISTINCT ON ({clave}) {lista}, retired FROM {tabla}"
+        f"SELECT DISTINCT ON ({clave}) {lista}, retired FROM {tabla} WHERE chain_id = {BASE}"
         f" ORDER BY {clave}, block DESC".encode()
     )
     vigentes = {fila[0]: list(fila[:-1]) for fila in ultimas if not fila[-1]}

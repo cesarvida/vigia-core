@@ -99,7 +99,14 @@ def test_si_un_dia_tiene_dos_precios_vale_el_mas_cercano_a_las_00() -> None:
 
 
 @pytest.mark.parametrize(
-    "fallo", [httpx.Response(429), httpx.Response(502), httpx.ReadTimeout("lento")]
+    "fallo",
+    [
+        httpx.Response(429),
+        httpx.Response(502),
+        httpx.Response(200, text="<html>En obras</html>"),
+        httpx.Response(200, json={}),
+        httpx.ReadTimeout("lento"),
+    ],
 )
 def test_reintenta_los_fallos_pasajeros(fallo: httpx.Response | Exception) -> None:
     cliente, esperas = servidor([], [fallo, fallo])
