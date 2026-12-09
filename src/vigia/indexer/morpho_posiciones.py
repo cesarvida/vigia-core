@@ -319,8 +319,11 @@ def leer_posiciones(
 
 def leer_precios(
     llamar: LlamarLote, oraculos: Mapping[bytes, str], bloque: int
-) -> dict[bytes, int]:
-    """Mercado → ``price()`` de su oráculo en ``bloque`` (ver ``vigia.risk.salud.morpho``)."""
+) -> dict[bytes, int | None]:
+    """Mercado → ``price()`` de su oráculo en ``bloque`` (ver ``vigia.risk.salud.morpho``).
+
+    None si el oráculo falla. Pasa: entonces nadie puede pedir prestado ni liquidar en ese mercado.
+    """
     mercados = list(oraculos)
-    r = multicall.leer_todas(llamar, [(oraculos[m], PRECIO) for m in mercados], bloque)
-    return {m: int(x, 16) for m, x in zip(mercados, r, strict=True)}
+    r = multicall.leer(llamar, [(oraculos[m], PRECIO) for m in mercados], bloque)
+    return {m: int(x, 16) if x and len(x) >= 66 else None for m, x in zip(mercados, r, strict=True)}

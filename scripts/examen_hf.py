@@ -76,13 +76,17 @@ def main() -> None:
 
     # ------------------------------------------------------------------------------- Morpho Blue
     candidatas = [p for p in morpho if p.participaciones and "0x" + p.mercado.hex() in de_fiar]
+    oraculos = {p.mercado: MP.oraculo_y_lltv(params[p.mercado][1]) for p in candidatas}
+    leidos = MP.leer_precios(llamar, {m: o for m, (o, _) in oraculos.items()}, bloque)
+    precios = {m: x for m, x in leidos.items() if x is not None}
+    if len(precios) < len(leidos):  # sin precio no hay HF, ni en Vigía ni en el contrato
+        print(f"{len(leidos) - len(precios)} mercados de fiar con el oráculo roto: no entran")
+    candidatas = [p for p in candidatas if p.mercado in precios]
     muestra = azar.sample(candidatas, min(MUESTRA, len(candidatas)))
     mercados = sorted({p.mercado for p in muestra})
     estados = MP.leer_estados(llamar, mercados, bloque)
     tasas = MP.leer_tasas(llamar, params, estados, bloque)
     ts = bloques.lector_rpc(llamar)([bloque])[bloque]
-    oraculos = {m: MP.oraculo_y_lltv(params[m][1]) for m in mercados}
-    precios = MP.leer_precios(llamar, {m: o for m, (o, _) in oraculos.items()}, bloque)
 
     def al_dia(deuda: MP.DeudaMercado, mercado: bytes) -> MP.DeudaMercado:
         segundos = ts - estados[mercado].actualizado

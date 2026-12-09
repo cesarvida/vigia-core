@@ -82,7 +82,11 @@ def test_oraculo_y_lltv() -> None:
 def test_lee_posiciones_y_precios() -> None:
     oraculo = "0x" + "0c" * 20
 
-    def contratos(contrato: str, datos: str) -> str:
+    roto = "0x" + "0d" * 20
+
+    def contratos(contrato: str, datos: str) -> str | None:
+        if contrato == roto:
+            return None  # el oráculo falla
         if contrato == oraculo:
             assert datos == P.PRECIO
             return "0x" + palabra(10**36)
@@ -92,7 +96,9 @@ def test_lee_posiciones_y_precios() -> None:
 
     llamar = nodo_falso(contratos)
     assert P.leer_posiciones(llamar, [(MERCADO, LUIS)], 5) == [(30, 50)]
-    assert P.leer_precios(llamar, {MERCADO: oraculo}, 5) == {MERCADO: 10**36}
+    otro = b"\xfb" * 32
+    precios = P.leer_precios(llamar, {MERCADO: oraculo, otro: roto}, 5)
+    assert precios == {MERCADO: 10**36, otro: None}
 
 
 def test_contrato_que_no_responde_da_error() -> None:
