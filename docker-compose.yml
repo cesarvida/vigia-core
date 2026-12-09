@@ -31,6 +31,8 @@ services:
       - random_page_cost=1.1 # disco SSD: saltar de un sitio a otro cuesta casi lo mismo
       - -c
       - effective_io_concurrency=200
+      - -c
+      - jit=off # compilar las consultas tarda más de lo que ahorra: 12 s en una de 3 ms
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?define POSTGRES_USER en .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env}
