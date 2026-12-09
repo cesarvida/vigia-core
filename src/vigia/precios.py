@@ -62,12 +62,17 @@ class ClienteDefiLlama:
             except httpx.HTTPError as e:
                 fallo = f"fallo de red ({type(e).__name__})"
                 continue
-            if r.status_code != LIMITE_PETICIONES and not r.is_server_error:
-                if r.is_error:
-                    raise RuntimeError(f"DefiLlama respondió {r.status_code}: {r.text[:200]}")
-                monedas = r.json().get("coins", {})
-                return {clave.split(":", 1)[1].lower(): info for clave, info in monedas.items()}
-            fallo = f"respondió {r.status_code}"
+            if r.status_code == LIMITE_PETICIONES or r.is_server_error:
+                fallo = f"respondió {r.status_code}"
+                continue
+            if r.is_error:
+                raise RuntimeError(f"DefiLlama respondió {r.status_code}: {r.text[:200]}")
+            try:
+                monedas = r.json()["coins"]
+            except (ValueError, KeyError):
+                fallo = "no respondió con precios"
+                continue
+            return {clave.split(":", 1)[1].lower(): info for clave, info in monedas.items()}
         raise RuntimeError(f"DefiLlama no contesta tras {self.reintentos} reintentos: {fallo}")
 
 
