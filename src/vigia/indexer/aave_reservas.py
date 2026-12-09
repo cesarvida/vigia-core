@@ -1,7 +1,8 @@
 """Reglas de riesgo de Aave V3: configuración de cada activo (reserva) y de cada modo e-Mode.
 
 A diferencia de Morpho, la gobernanza de Aave puede cambiar estas reglas, así que se leen del Pool y
-se guardan con el bloque en que se leyeron (ADR-001). Solo se añade una fila cuando algo cambia.
+se guardan con el bloque en que se leyeron (ADR-001). Solo se añade una fila cuando algo cambia; si
+un activo o un e-Mode desaparece, la fila nueva va marcada como retirada.
 
 El Pool guarda la configuración de un activo en un único número de 256 bits, el «mapa de bits»: cada
 grupo de bits es un dato. Los porcentajes van en puntos básicos (8300 = 83 %) y el bonus de
@@ -183,24 +184,30 @@ def leer_emodes(llamar: LlamarLote, bloque: int) -> list[EMode]:
 
 
 def guardar(con: Conexion, filas: Sequence[Reserva] | Sequence[EMode], bloque: int, ts: int) -> int:
-    """Añade las filas que sean nuevas o hayan cambiado. Devuelve cuántas añade."""
+    """Añade las filas que sean nuevas o hayan cambiado. Devuelve cuántas añade.
+
+    ``filas`` son todas las que hay en Aave: las que estén guardadas y falten ahí, se han retirado.
+    """
     if not filas:
-        return 0
+        raise ValueError("Aave no puede quedarse sin activos ni sin e-Mode: la lectura ha fallado")
     tabla = "aave.reserves" if isinstance(filas[0], Reserva) else "aave.emodes"
     columnas = [f.name for f in fields(filas[0])]
     clave, lista = columnas[0], ", ".join(columnas)
     ultimas = con.execute(
-        f"SELECT DISTINCT ON ({clave}) {lista} FROM {tabla} ORDER BY {clave}, block DESC".encode()
+        f"SELECT DISTINCT ON ({clave}) {lista}, retired FROM {tabla}"
+        f" ORDER BY {clave}, block DESC".encode()
     )
-    guardado = {fila[0]: list(fila) for fila in ultimas}
+    vigentes = {fila[0]: list(fila[:-1]) for fila in ultimas if not fila[-1]}
     # Las tuplas se pasan a listas: PostgreSQL las guarda como arrays.
     valores = [[list(v) if isinstance(v, tuple) else v for v in astuple(f)] for f in filas]
-    nuevas = [v for v in valores if guardado.get(v[0]) != v]
-    marcas = ", ".join(["%s"] * (len(columnas) + 2))
+    nuevas = [[*v, False] for v in valores if vigentes.get(v[0]) != v]
+    quedan = {v[0] for v in valores}
+    retiradas = [[*v, True] for c, v in vigentes.items() if c not in quedan]
+    marcas = ", ".join(["%s"] * (len(columnas) + 3))
     momento = datetime.fromtimestamp(ts, UTC)
     with con.transaction(), con.cursor() as cur:
         cur.executemany(
-            f"INSERT INTO {tabla} (block, ts, {lista}) VALUES ({marcas})".encode(),
-            [[bloque, momento, *v] for v in nuevas],
+            f"INSERT INTO {tabla} (block, ts, {lista}, retired) VALUES ({marcas})".encode(),
+            [[bloque, momento, *v] for v in (*nuevas, *retiradas)],
         )
-    return len(nuevas)
+    return len(nuevas) + len(retiradas)

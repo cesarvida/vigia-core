@@ -127,3 +127,25 @@ def test_guardar_emode(con: Conexion) -> None:
     assert R.guardar(con, [emode], 100, 1_700_000_000) == 1
     assert R.guardar(con, [emode], 101, 1_700_000_001) == 0
     assert R.guardar(con, [replace(emode, collateral=(ACTIVO,))], 102, 1_700_000_002) == 1
+
+
+def test_detecta_lo_que_se_retira_y_lo_que_vuelve(con: Conexion) -> None:
+    uno = R.EMode(1, "uno", 1, 2, 3, False, (ACTIVO,), (), ())
+    dos = R.EMode(2, "dos", 1, 2, 3, False, (ACTIVO,), (), ())
+
+    def historial() -> list[tuple[int, bool]]:
+        sql = "SELECT block, retired FROM aave.emodes WHERE category = 2 ORDER BY block"
+        return [(b, r) for b, r in con.execute(sql)]
+
+    assert R.guardar(con, [uno, dos], 100, 1_700_000_000) == 2
+    assert R.guardar(con, [uno], 101, 1_700_000_001) == 1
+    assert historial() == [(100, False), (101, True)]
+    assert R.guardar(con, [uno], 102, 1_700_000_002) == 0  # ya estaba apuntado
+    assert R.guardar(con, [uno, dos], 103, 1_700_000_003) == 1  # aunque vuelva igual que antes
+    assert historial()[-1] == (103, False)
+
+
+def test_una_lectura_vacia_da_error(con: Conexion) -> None:
+    """Sin esto, un fallo al leer marcaría todo como retirado."""
+    with pytest.raises(ValueError, match="ha fallado"):
+        R.guardar(con, [], 100, 1_700_000_000)

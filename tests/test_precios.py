@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import date
 
 import httpx
@@ -18,21 +19,32 @@ def test_inicio_dia() -> None:
     assert T0 == 1_790_380_800
 
 
-def servidor(peticiones: list[str], limitar: int = 0) -> httpx.MockTransport:
+def servidor(
+    peticiones: list[str], fallos: Sequence[httpx.Response | Exception] = ()
+) -> tuple[precios.ClienteDefiLlama, list[float]]:
+    """DefiLlama de mentira. Antes de responder bien, da los ``fallos`` uno a uno."""
+    esperas: list[float] = []
+    pendientes = list(fallos)
+
     def responder(r: httpx.Request) -> httpx.Response:
         peticiones.append(r.url.path)
-        if len(peticiones) <= limitar:
-            return httpx.Response(429)
+        if pendientes:
+            fallo = pendientes.pop(0)
+            if isinstance(fallo, Exception):
+                raise fallo
+            return fallo
         return httpx.Response(
             200,
             json={
                 "coins": {
                     f"base:{USDC}": {
                         "confidence": 0.99,
+                        "price": 1.0,
                         "prices": [{"timestamp": T0 + i * DIA, "price": 1.0} for i in range(3)],
                     },
                     f"base:{CBBTC}": {
                         "confidence": 0.99,
+                        "price": 84_000.0,
                         "prices": [
                             {"timestamp": T0 + i * DIA, "price": 84_000.0 + i} for i in range(4)
                         ],  # un día de más: se descarta
@@ -41,16 +53,18 @@ def servidor(peticiones: list[str], limitar: int = 0) -> httpx.MockTransport:
             },
         )
 
-    return httpx.MockTransport(responder)
+    transporte = httpx.MockTransport(responder)
+    return precios.ClienteDefiLlama(espera=esperas.append, transport=transporte), esperas
 
 
 def test_precios_diarios() -> None:
     pedidas: list[str] = []
-    tabla = precios.precios_diarios(
-        [CBBTC, USDC.upper().replace("0X", "0x"), RARO], D0, 3, transport=servidor(pedidas)
-    )
+    cliente, _ = servidor(pedidas)
+    direcciones = [CBBTC, USDC.upper().replace("0X", "0x"), RARO]
+    tabla = precios.precios_diarios(direcciones, D0, 3, cliente=cliente)
     assert len(pedidas) == 1  # 3 tokens caben en un lote
     assert "base:" + RARO in pedidas[0]
+    assert tabla.schema == precios.ESQUEMA
     assert tabla.height == 6  # 2 tokens conocidos x 3 días; el raro no aparece
     assert tabla.filter(pl.col("direccion") == CBBTC)["precio"].to_list() == [
         84_000.0,
@@ -60,30 +74,72 @@ def test_precios_diarios() -> None:
     assert tabla["dia"].min() == D0
 
 
-def test_precios_reintenta_si_limita() -> None:
-    pedidas: list[str] = []
-    esperas: list[float] = []
-    tabla = precios.precios_diarios(
-        [USDC], D0, 3, espera=esperas.append, transport=servidor(pedidas, limitar=2)
+def test_el_precio_de_justo_antes_de_medianoche_es_el_del_dia_siguiente() -> None:
+    """Así llegaba el euro (EURC): unos días, minutos antes de las 00:00; otros, después."""
+    desfases = [0, -10, 179, -500]
+    puntos = [
+        {"timestamp": T0 + i * DIA + s, "price": 1.1 + i / 100} for i, s in enumerate(desfases)
+    ]
+    cuerpo = {"coins": {f"base:{USDC}": {"confidence": 0.99, "prices": puntos}}}
+    cliente = precios.ClienteDefiLlama(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=cuerpo))
     )
+    tabla = precios.precios_diarios([USDC], D0, 4, cliente=cliente)
+    assert tabla["dia"].to_list() == [date(2026, 9, d) for d in (26, 27, 28, 29)]
+    assert tabla["precio"].to_list() == pytest.approx([1.10, 1.11, 1.12, 1.13])
+
+
+def test_si_un_dia_tiene_dos_precios_vale_el_mas_cercano_a_las_00() -> None:
+    puntos = [{"timestamp": T0 + s, "price": float(s)} for s in (3_000, -60, 7_000)]
+    cuerpo = {"coins": {f"base:{USDC}": {"confidence": 0.99, "prices": puntos}}}
+    cliente = precios.ClienteDefiLlama(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=cuerpo))
+    )
+    assert precios.precios_diarios([USDC], D0, 1, cliente=cliente)["precio"].to_list() == [-60.0]
+
+
+@pytest.mark.parametrize(
+    "fallo", [httpx.Response(429), httpx.Response(502), httpx.ReadTimeout("lento")]
+)
+def test_reintenta_los_fallos_pasajeros(fallo: httpx.Response | Exception) -> None:
+    cliente, esperas = servidor([], [fallo, fallo])
+    assert precios.precios_diarios([USDC], D0, 3, cliente=cliente).height > 0
     assert esperas == [1.0, 2.0]
-    assert tabla.height > 0
+
+
+def test_se_rinde_si_no_contesta() -> None:
+    cliente, esperas = servidor([], [httpx.ConnectError("sin red")] * 6)
+    with pytest.raises(RuntimeError, match="no contesta"):
+        precios.precios_actuales([USDC], cliente=cliente)
+    assert len(esperas) == 5
 
 
 def test_ninguna_peticion_pasa_de_500_datos() -> None:
     """DefiLlama responde 400 si tokens x días > 500: con 63 días caben 7 tokens."""
     pedidas: list[str] = []
+    cliente, _ = servidor(pedidas)
     tokens = [f"0x{i:040x}" for i in range(20)]
-    precios.precios_diarios(tokens, D0, 63, lote=20, transport=servidor(pedidas))
+    precios.precios_diarios(tokens, D0, 63, lote=20, cliente=cliente)
     por_peticion = [ruta.count("base:") for ruta in pedidas]
     assert por_peticion == [7, 7, 6]
     assert max(por_peticion) * 63 <= precios.MAX_PUNTOS
 
 
 def test_error_de_defillama_muestra_su_mensaje() -> None:
-    transporte = httpx.MockTransport(lambda r: httpx.Response(400, json={"message": "demasiado"}))
+    cliente, esperas = servidor([], [httpx.Response(400, json={"message": "demasiado"})])
     with pytest.raises(RuntimeError, match="demasiado"):
-        precios.precios_diarios([USDC], D0, 3, transport=transporte)
+        precios.precios_diarios([USDC], D0, 3, cliente=cliente)
+    assert esperas == []  # la petición está mal: repetirla no sirve de nada
+
+
+def test_precios_actuales() -> None:
+    pedidas: list[str] = []
+    cliente, _ = servidor(pedidas)
+    assert precios.precios_actuales([CBBTC, USDC, RARO], lote=2, cliente=cliente) == {
+        USDC: precios.Precio(1.0, 0.99),
+        CBBTC: precios.Precio(84_000.0, 0.99),
+    }
+    assert len(pedidas) == 2
 
 
 # --------------------------------------------------------------------------- valoración
@@ -129,6 +185,21 @@ def test_valorar_morpho_usa_el_precio_del_dia_utc() -> None:
     assert v["seized_usd"][0] == pytest.approx(9_000.0)  # 0,1125 x 80.000 (26-sep)
     assert v["seized_usd"][1] == pytest.approx(9_000.0)  # 0,1 x 90.000 (27-sep)
     assert v["seized_usd"][2] is None  # sin precio: vacío, nunca un valor inventado
+
+
+def test_un_precio_poco_fiable_no_se_usa() -> None:
+    dudosos = PRECIOS.with_columns(confianza=pl.lit(0.5))
+    liq = pl.DataFrame(
+        {
+            "ts": [T0 + 10],
+            "market_id": ["0xm1"],
+            "repaid_assets": ["8600000000"],
+            "seized_assets": ["11250000"],
+            "bad_debt_assets": ["0"],
+        }
+    )
+    v = valoracion.valorar_morpho(liq, MERCADOS, TOKENS, dudosos)
+    assert v.select("repaid_usd", "seized_usd", "bad_debt_usd").row(0) == (None, None, None)
 
 
 def test_valorar_aave() -> None:

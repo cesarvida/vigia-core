@@ -2,16 +2,16 @@
 
 USD = cantidad en unidades mínimas ÷ 10^decimales del token x precio del token ese día (UTC).
 
-El «precio del día» es el punto de DefiLlama de las 00:00 UTC de ese mismo día. Se comprobó en
-T02 que reproduce el plan mejor que el de las 00:00 del día siguiente (el «cierre»): con el cierre,
-la deuda de Aave se desvía un 2,6 % en lugar de un 0,7 %.
+El «precio del día» es el de las 00:00 UTC de ese mismo día.
 
 Es analítica, no decide si una posición es liquidable, así que se usa coma flotante (ADR-001).
-Si a un evento le falta el precio o los decimales de algún token, su valor queda vacío (null):
-nunca se rellena con un valor inventado.
+Si a un evento le faltan los decimales o el precio de algún token, o el precio no es de fiar, su
+valor queda vacío (null): nunca se rellena con uno inventado.
 """
 
 import polars as pl
+
+from vigia.precios import CONFIANZA_MINIMA
 
 
 def _dia(ts: str = "ts") -> pl.Expr:
@@ -33,7 +33,8 @@ def _anadir_token(
 ) -> pl.DataFrame:
     """Añade dec_<col> y p_<col> (decimales y precio del día) del token de la columna ``col``."""
     decs = tokens.select(pl.col("direccion").alias(col), pl.col("decimales").alias(f"dec_{col}"))
-    ps = precios.select(pl.col("direccion").alias(col), "dia", pl.col("precio").alias(f"p_{col}"))
+    fiables = precios.filter(pl.col("confianza") >= CONFIANZA_MINIMA)
+    ps = fiables.select(pl.col("direccion").alias(col), "dia", pl.col("precio").alias(f"p_{col}"))
     return tabla.join(decs, on=col, how="left").join(ps, on=[col, "dia"], how="left")
 
 
