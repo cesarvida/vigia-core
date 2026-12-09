@@ -7,7 +7,9 @@ Pensada para millones de eventos (todo el histórico de Morpho Blue o de Aave V3
 - Tras cada archivo se guarda ``progreso.json`` con el siguiente bloque. Si el proceso se corta,
   al relanzarlo continúa desde ahí: lo que estaba en memoria se vuelve a pedir y no se duplica.
 - Los archivos se escriben con nombre temporal y se renombran al final: nunca queda uno a medias.
-- Si el corte ocurre tras escribir un archivo y antes de anotarlo, al relanzar se borra y se repite.
+- Si el corte ocurre tras escribir un archivo y antes de anotarlo, al relanzar se anota.
+- Nunca se borra un archivo terminado. Si algo no cuadra (falta ``progreso.json``, hay un hueco o se
+  piden eventos que antes no se pedían), da error y decide una persona.
 
 Cada fila es un log tal como está en la cadena, más la hora de su bloque.
 """
@@ -97,31 +99,57 @@ def _escribir_atomico(ruta: Path, escribir: Callable[[Path], object]) -> None:
     temporal.replace(ruta)
 
 
-def _limpiar_restos(carpeta: Path, siguiente: int) -> None:
-    """Borra lo que dejó una ejecución interrumpida.
-
-    - Archivos temporales a medio escribir.
-    - Archivos escritos pero no anotados en el progreso (corte entre ambas cosas): empiezan en
-      ``siguiente`` o más allá, y ese tramo se va a volver a descargar. Sin esto, se duplicarían.
-    """
-    for resto in carpeta.glob("*.tmp"):
-        resto.unlink()
-    for archivo in carpeta.glob("eventos_*.parquet"):
-        if int(archivo.name.split("_")[1]) >= siguiente:
-            archivo.unlink()
-
-
 class Progreso:
-    """Estado de la descarga en ``progreso.json``: siguiente bloque y recuento de filas."""
+    """Estado de la descarga, en ``progreso.json``.
 
-    def __init__(self, carpeta: Path, inicio: int) -> None:
+    Guarda el siguiente bloque, el recuento de filas y qué eventos se piden a cada contrato.
+    """
+
+    def __init__(self, carpeta: Path, inicio: int, filtro: Filtro) -> None:
         self.ruta = carpeta / "progreso.json"
-        datos = json.loads(self.ruta.read_text(encoding="utf-8")) if self.ruta.exists() else {}
+        archivos = sorted(carpeta.glob("eventos_*.parquet"))
+        datos: dict[str, Any] = {}
+        if self.ruta.exists():
+            datos = json.loads(self.ruta.read_text(encoding="utf-8"))
+        elif archivos:
+            raise RuntimeError(
+                f"En {carpeta} hay eventos descargados pero falta progreso.json. Recupéralo o, si "
+                "quieres descargarlo todo otra vez, borra la carpeta"
+            )
         self.siguiente: int = datos.get("siguiente_bloque", inicio)
         self.filas: int = datos.get("filas", 0)
+        self.filtro = {c.lower(): sorted(t) for contratos, t in filtro.items() for c in contratos}
+        # Los progreso.json antiguos no guardaban el filtro: se da por bueno el actual.
+        self._comprobar_filtro(datos.get("filtro", self.filtro))
+        self._anotar_archivos(archivos)
+
+    def _comprobar_filtro(self, anterior: Mapping[str, Sequence[str]]) -> None:
+        """Pedir un evento nuevo a un contrato ya descargado dejaría un hueco en su historia.
+
+        Un contrato nuevo sí vale: solo aparece en la lista si se creó después de lo descargado.
+        """
+        for contrato, topics0 in self.filtro.items():
+            nuevos = set(topics0) - set(anterior.get(contrato, topics0))
+            if nuevos:
+                raise RuntimeError(
+                    f"De {contrato} se piden eventos que no están en lo ya descargado "
+                    f"({', '.join(sorted(nuevos))}). Descárgalos en otra carpeta"
+                )
+
+    def _anotar_archivos(self, archivos: Sequence[Path]) -> None:
+        """Anota los archivos que se escribieron justo antes de un corte."""
+        for archivo in archivos:
+            desde, hasta = map(int, archivo.stem.split("_")[1:])
+            if desde < self.siguiente:
+                continue  # ya estaba anotado
+            if desde > self.siguiente:
+                raise RuntimeError(f"Faltan los bloques {self.siguiente:,} a {desde - 1:,}")
+            self.siguiente = hasta + 1
+            self.filas += pq.read_metadata(archivo).num_rows
 
     def guardar(self) -> None:
-        contenido = json.dumps({"siguiente_bloque": self.siguiente, "filas": self.filas}, indent=1)
+        datos = {"siguiente_bloque": self.siguiente, "filas": self.filas, "filtro": self.filtro}
+        contenido = json.dumps(datos, indent=1)
         _escribir_atomico(self.ruta, lambda r: r.write_text(contenido, encoding="utf-8"))
 
 
@@ -141,8 +169,10 @@ async def descargar_a_parquet(
     ``al_avanzar(siguiente_bloque, filas)`` se llama después de cada página.
     """
     carpeta.mkdir(parents=True, exist_ok=True)
-    progreso = Progreso(carpeta, desde)
-    _limpiar_restos(carpeta, progreso.siguiente)
+    progreso = Progreso(carpeta, desde, filtro)
+    progreso.guardar()
+    for a_medias in carpeta.glob("*.tmp"):
+        a_medias.unlink()
     fin = hasta + 1  # to_block es exclusivo en HyperSync
     if fin <= progreso.siguiente:  # ya está descargado: el progreso nunca retrocede
         return progreso.filas

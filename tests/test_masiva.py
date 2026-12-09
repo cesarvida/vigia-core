@@ -108,7 +108,7 @@ def test_se_reanuda_tras_un_corte_sin_repetir_ni_perder(tmp_path: Path) -> None:
 
 def test_corte_entre_escribir_el_archivo_y_guardar_el_progreso(tmp_path: Path) -> None:
     """Si el corte ocurre tras escribir un archivo pero antes de anotarlo, no debe duplicarse."""
-    descargar(CadenaFalsa(), tmp_path)
+    descargar(CadenaFalsa(), tmp_path, hasta=59)
     archivos = sorted(tmp_path.glob("eventos_*.parquet"))
     # Simula el corte: el progreso vuelve al inicio del penúltimo archivo, que ya estaba escrito.
     inicio = int(archivos[-2].name.split("_")[1])
@@ -116,10 +116,57 @@ def test_corte_entre_escribir_el_archivo_y_guardar_el_progreso(tmp_path: Path) -
     (tmp_path / "progreso.json").write_text(
         json.dumps({"siguiente_bloque": inicio, "filas": filas}), encoding="utf-8"
     )
-    # Al reanudar con otro tamaño de página, los archivos nuevos tienen otros límites.
-    assert descargar(CadenaFalsa(por_pagina=7), tmp_path, filas=9) == 50
+    reanudada = CadenaFalsa(por_pagina=7)
+    assert descargar(reanudada, tmp_path, filas=9) == 50
+    assert reanudada.peticiones[0] == 60  # los archivos que ya estaban no se vuelven a bajar
     tx = leer(tmp_path)["tx_hash"].to_pylist()
     assert len(tx) == len(set(tx)) == 50
+
+
+def test_sin_progreso_no_borra_lo_descargado(tmp_path: Path) -> None:
+    """Antes, perder este archivo de 50 bytes borraba horas de descarga."""
+    descargar(CadenaFalsa(), tmp_path)
+    (tmp_path / "progreso.json").unlink()
+    archivos = list(tmp_path.glob("*.parquet"))
+    otra = CadenaFalsa()
+    with pytest.raises(RuntimeError, match=r"falta progreso\.json"):
+        descargar(otra, tmp_path)
+    assert otra.peticiones == []
+    assert list(tmp_path.glob("*.parquet")) == archivos
+
+
+def test_un_hueco_entre_archivos_da_error(tmp_path: Path) -> None:
+    descargar(CadenaFalsa(), tmp_path)
+    (tmp_path / "progreso.json").write_text('{"siguiente_bloque": 5}', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Faltan los bloques 5 a"):
+        descargar(CadenaFalsa(), tmp_path)
+
+
+def con_filtro(carpeta: Path, hasta: int, filtro: masiva.Filtro) -> None:
+    asyncio.run(masiva.descargar_a_parquet(CadenaFalsa(), filtro, 0, hasta, carpeta))
+
+
+def test_pedir_un_evento_nuevo_a_un_contrato_ya_descargado_da_error(tmp_path: Path) -> None:
+    con_filtro(tmp_path, 9, {("0xAA",): ["0x01"]})
+    with pytest.raises(RuntimeError, match=r"0xaa .*0x02"):
+        con_filtro(tmp_path, 19, {("0xaa",): ["0x01", "0x02"]})
+
+
+def test_un_contrato_nuevo_se_admite(tmp_path: Path) -> None:
+    """Por ejemplo, el aToken de un activo que Aave acaba de añadir."""
+    con_filtro(tmp_path, 9, {("0xaa",): ["0x01"]})
+    con_filtro(tmp_path, 19, {("0xaa", "0xbb"): ["0x01"]})
+    guardado = json.loads((tmp_path / "progreso.json").read_text(encoding="utf-8"))
+    assert guardado["filtro"] == {"0xaa": ["0x01"], "0xbb": ["0x01"]}
+
+
+def test_los_progresos_antiguos_no_guardaban_el_filtro(tmp_path: Path) -> None:
+    (tmp_path / "progreso.json").write_text(
+        '{"siguiente_bloque": 10, "filas": 5}', encoding="utf-8"
+    )
+    con_filtro(tmp_path, 9, {("0xaa",): ["0x01"]})  # sin nada que descargar, ya lo apunta
+    guardado = json.loads((tmp_path / "progreso.json").read_text(encoding="utf-8"))
+    assert guardado == {"siguiente_bloque": 10, "filas": 5, "filtro": {"0xaa": ["0x01"]}}
 
 
 def test_relanzar_una_descarga_terminada_no_hace_nada(tmp_path: Path) -> None:
