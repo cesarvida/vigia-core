@@ -74,6 +74,27 @@ def test_lee_estados_y_tasas() -> None:
     assert tasas_pedidas == [P.TASA + "0" * 320 + struct]
 
 
+def test_oraculo_y_lltv() -> None:
+    struct = "".join(palabra(x) for x in (1, 2, "0c" * 20, 4, 86 * WAD // 100))
+    assert P.oraculo_y_lltv(struct) == ("0x" + "0c" * 20, 86 * WAD // 100)
+
+
+def test_lee_posiciones_y_precios() -> None:
+    oraculo = "0x" + "0c" * 20
+
+    def contratos(contrato: str, datos: str) -> str:
+        if contrato == oraculo:
+            assert datos == P.PRECIO
+            return "0x" + palabra(10**36)
+        assert datos == P.POSICION + MERCADO.hex() + palabra(LUIS.hex())
+        # Participaciones de depósito y de deuda, y garantía.
+        return "0x" + "".join(map(palabra, (7, 30, 50)))
+
+    llamar = nodo_falso(contratos)
+    assert P.leer_posiciones(llamar, [(MERCADO, LUIS)], 5) == [(30, 50)]
+    assert P.leer_precios(llamar, {MERCADO: oraculo}, 5) == {MERCADO: 10**36}
+
+
 def test_contrato_que_no_responde_da_error() -> None:
     for respuesta in (None, "0x", "0x" + palabra(1)):
         with pytest.raises(RuntimeError, match="no respondió"):

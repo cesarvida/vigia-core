@@ -354,9 +354,32 @@ def test_fichas_toma_la_ultima_lectura(con: Conexion) -> None:
     assert P.fichas(con) == {ACTIVO: P.Fichas("0x" + A_TOKEN.hex(), "0x" + DEUDA_TOKEN.hex(), 0)}
 
 
+def emode(con: Conexion, categoria: int, umbral: int, retirada: bool = False) -> None:
+    con.execute(
+        "INSERT INTO aave.emodes (category, block, ts, label, ltv, liquidation_threshold,"
+        " liquidation_bonus, isolated, collateral, borrowable, ltvzero, retired)"
+        " VALUES (%s, 0, now(), 'PRU', 0, %s, 0, false, %s, '{}', '{}', %s)",
+        (categoria, umbral, ["0x" + ACTIVO.hex()], retirada),
+    )
+
+
+def test_reglas_y_umbral_con_emode(con: Conexion) -> None:
+    con_reserva(con)  # umbral propio: 0
+    emode(con, 1, 9_000)
+    emode(con, 2, 9_500, retirada=True)
+    reglas = P.reglas(con)
+    assert reglas.decimales == {ACTIVO: 18}
+    assert reglas.umbral(ACTIVO, 0) == 0
+    assert reglas.umbral(ACTIVO, 1) == 9_000  # es garantía de la categoría 1
+    assert reglas.umbral(ACTIVO, 2) == 0  # retirada
+    assert reglas.umbral(ACTIVO, 7) == 0  # no existe
+
+
 # ------------------------------------------------------------------------------------ el contrato
 
 
+PROVEEDOR = "0x" + "a0" * 20
+ORACULO = "0x" + "0c" * 20
 FICHAS = {ACTIVO: P.Fichas("0x" + A_TOKEN.hex(), "0x" + DEUDA_TOKEN.hex(), 0)}
 
 
@@ -372,7 +395,12 @@ def test_lee_totales_saldos_indices_y_tesorerias() -> None:
             ("0x" + A_TOKEN.hex(), P.DESTINO): int(P.TESORERIA, 16),
             (aave.POOL.lower(), P.CONFIGURACION + palabra(ANA.hex())): 0b1001,
             (aave.POOL.lower(), P.EMODE + palabra(ANA.hex())): 3,
+            (aave.POOL.lower(), P.PROVEEDOR): int(PROVEEDOR, 16),
+            (PROVEEDOR, P.ORACULO): int(ORACULO, 16),
+            (ORACULO, P.PRECIO + palabra(ACTIVO.hex())): 2_000 * 10**8,
         }
+        if (contrato.lower(), datos) == (aave.POOL.lower(), P.CUENTA + palabra(ANA.hex())):
+            return "0x" + "".join(palabra(x) for x in (1, 2, 3, 4, 5, 16 * 10**17))
         return "0x" + palabra(respuestas[contrato.lower(), datos])
 
     llamar = nodo_falso(contratos)
@@ -381,6 +409,8 @@ def test_lee_totales_saldos_indices_y_tesorerias() -> None:
     assert P.leer_indices(llamar, [ACTIVO], 9) == {ACTIVO: (2 * RAY, 3 * RAY)}
     assert P.leer_tesorerias(llamar, FICHAS, 9) == {P.TESORERIA}
     assert P.leer_usuarios(llamar, [ANA], 9) == [(0b1001, 3)]
+    assert P.leer_precios(llamar, [ACTIVO], 9) == {ACTIVO: 2_000 * 10**8}
+    assert P.leer_salud(llamar, [ANA], 9) == [16 * 10**17]  # la sexta palabra
 
 
 def test_mapa_de_configuracion() -> None:

@@ -26,7 +26,7 @@ from vigia import bd, multicall, progreso
 from vigia.bd import Conexion
 from vigia.config import BASE
 from vigia.indexer import aave, abi
-from vigia.indexer.eventos import a_direccion
+from vigia.indexer.eventos import a_direccion, palabras
 from vigia.rpc import LlamarLote
 
 RAY = 10**27
@@ -49,6 +49,10 @@ INDICE_LIQUIDEZ = abi.selector("getReserveNormalizedIncome(address)")
 INDICE_DEUDA = abi.selector("getReserveNormalizedVariableDebt(address)")
 CONFIGURACION = abi.selector("getUserConfiguration(address)")
 EMODE = abi.selector("getUserEMode(address)")
+PROVEEDOR = abi.selector("ADDRESSES_PROVIDER()")
+ORACULO = abi.selector("getPriceOracle()")
+PRECIO = abi.selector("getAssetPrice(address)")
+CUENTA = abi.selector("getUserAccountData(address)")
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,45 @@ class Fichas:
     a_token: str
     deuda: str
     numero: int
+
+
+@dataclass(frozen=True)
+class Reglas:
+    """Lo que hace falta para el factor de salud, según la última lectura de las reglas de Aave."""
+
+    umbrales: dict[bytes, int]  # activo → umbral de liquidación, en puntos básicos
+    decimales: dict[bytes, int]
+    emodes: dict[int, tuple[int, frozenset[bytes]]]  # categoría → (umbral, activos de garantía)
+
+    def umbral(self, activo: bytes, emode: int) -> int:
+        """El de la categoría e-Mode si el activo es garantía en ella; si no, el del activo."""
+        if emode in self.emodes and activo in self.emodes[emode][1]:
+            return self.emodes[emode][0]
+        return self.umbrales[activo]
+
+
+def _a_bytes(direccion: str) -> bytes:
+    return bytes.fromhex(direccion.removeprefix("0x"))
+
+
+def reglas(con: Conexion) -> Reglas:
+    """Umbrales, decimales y categorías e-Mode vigentes (las retiradas no cuentan)."""
+    activos = con.execute(
+        "SELECT DISTINCT ON (asset) asset, liquidation_threshold, decimals FROM aave.reserves"
+        " WHERE chain_id = %s ORDER BY asset, block DESC",
+        (BASE,),
+    ).fetchall()
+    categorias = con.execute(
+        "SELECT * FROM (SELECT DISTINCT ON (category) category, liquidation_threshold, collateral,"
+        " retired FROM aave.emodes WHERE chain_id = %s ORDER BY category, block DESC) AS e"
+        " WHERE NOT retired",
+        (BASE,),
+    ).fetchall()
+    return Reglas(
+        umbrales={_a_bytes(a): u for a, u, _ in activos},
+        decimales={_a_bytes(a): d for a, _, d in activos},
+        emodes={c: (u, frozenset(map(_a_bytes, g))) for c, u, g, _ in categorias},
+    )
 
 
 def a_importe(escalado: int, indice: int, bloque: int, arriba: bool) -> int:
@@ -294,3 +337,18 @@ def leer_usuarios(
 def es_garantia(mapa: int, numero: int) -> bool:
     """Si el mapa de configuración de un usuario marca como garantía el activo número ``numero``."""
     return bool(mapa >> (2 * numero + 1) & 1)
+
+
+def leer_precios(llamar: LlamarLote, activos: Sequence[bytes], bloque: int) -> dict[bytes, int]:
+    """Activo → precio del oráculo de Aave en ``bloque``: dólares con 8 decimales por unidad."""
+    [proveedor] = aave.leer_pool(llamar, [PROVEEDOR], bloque)
+    [oraculo] = multicall.leer_todas(llamar, [(a_direccion(proveedor), ORACULO)], bloque)
+    lecturas = [(a_direccion(oraculo), PRECIO + _argumento(a)) for a in activos]
+    r = multicall.leer_todas(llamar, lecturas, bloque)
+    return {a: int(x, 16) for a, x in zip(activos, r, strict=True)}
+
+
+def leer_salud(llamar: LlamarLote, usuarios: Sequence[bytes], bloque: int) -> list[int]:
+    """Factor de salud de cada usuario según el contrato (``getUserAccountData``), en WAD."""
+    llamadas = [CUENTA + _argumento(u) for u in usuarios]
+    return [int(palabras(r)[5], 16) for r in aave.leer_pool(llamar, llamadas, bloque)]

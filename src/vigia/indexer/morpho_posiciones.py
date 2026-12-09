@@ -38,6 +38,8 @@ ESTADO = "estado.morpho"
 """Nombre, en la tabla ``progress``, del proceso que pone al día las tablas de estado."""
 
 MERCADO = abi.selector("market(bytes32)")
+POSICION = abi.selector("position(bytes32,address)")
+PRECIO = abi.selector("price()")
 TASA = abi.selector(
     "borrowRateView((address,address,address,address,uint256),"
     "(uint128,uint128,uint128,uint128,uint128,uint128))"
@@ -298,3 +300,27 @@ def leer_tasas(
     tasas = dict.fromkeys(estados, 0)
     tasas |= {m: int(r, 16) for m, r in zip(con_irm, resultados, strict=True)}
     return tasas
+
+
+def oraculo_y_lltv(struct: str) -> tuple[str, int]:
+    """Del struct MarketParams en hexadecimal (``parametros``): el oráculo y el LLTV (en WAD)."""
+    _, _, oraculo, _, lltv = (struct[i : i + 64] for i in range(0, 320, 64))
+    return "0x" + oraculo[24:], int(lltv, 16)
+
+
+def leer_posiciones(
+    llamar: LlamarLote, pares: Sequence[tuple[bytes, bytes]], bloque: int
+) -> list[tuple[int, int]]:
+    """(participaciones de deuda, garantía) de cada (mercado, dirección), según el contrato."""
+    lecturas = [(morpho.DIRECCION, POSICION + m.hex() + d.hex().rjust(64, "0")) for m, d in pares]
+    resultados = multicall.leer_todas(llamar, lecturas, bloque, palabras_min=3)
+    return [(int(p[1], 16), int(p[2], 16)) for p in map(palabras, resultados)]
+
+
+def leer_precios(
+    llamar: LlamarLote, oraculos: Mapping[bytes, str], bloque: int
+) -> dict[bytes, int]:
+    """Mercado → ``price()`` de su oráculo en ``bloque`` (ver ``vigia.risk.salud.morpho``)."""
+    mercados = list(oraculos)
+    r = multicall.leer_todas(llamar, [(oraculos[m], PRECIO) for m in mercados], bloque)
+    return {m: int(x, 16) for m, x in zip(mercados, r, strict=True)}
