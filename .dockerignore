@@ -1,0 +1,10 @@
+# Solo entra en la imagen lo que está en esta lista. Así nunca entran .env ni los datos.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!db
+!scripts
+!src
+**/__pycache__

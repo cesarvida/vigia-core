@@ -54,6 +54,20 @@ jobs:
         run: |
           uv run --locked --env-file .env pytest -q | tee resultado.txt
           ! grep -q skipped resultado.txt
+      - name: La imagen de Docker se construye y llega a la base de datos
+        run: |
+          docker compose build ingesta
+          docker compose run --rm ingesta python scripts/migrar.py
+      - name: La copia de seguridad se puede recuperar
+        run: |
+          docker compose run --rm --entrypoint sh copias /db/copiar.sh
+          docker compose run --rm --entrypoint sh copias \
+            /db/restaurar.sh "$(basename data/copias/vigia_*.dump)" recuperada
+          tablas="SELECT count(*) FROM pg_tables WHERE schemaname IN ('public', 'morpho', 'aave', 'app')"
+          for bd in vigia recuperada; do
+            docker compose exec -T db psql -XU vigia -d "$bd" -tAc "$tablas"
+          done | tee tablas.txt
+          test "$(sort -u tablas.txt | wc -l)" -eq 1
       - name: Logs si falla
         if: failure()
         run: docker compose logs db

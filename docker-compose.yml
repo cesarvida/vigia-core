@@ -1,7 +1,9 @@
-# Base de datos local: PostgreSQL 16 + TimescaleDB.
-# Arranque: docker compose up -d --wait   ·   Parada: docker compose down
+# Solo la base de datos:   docker compose up -d --wait
+# Todo, sin parar nunca:   docker compose --profile directo up -d --build
+# Parar:                   docker compose --profile directo down
 # El esquema se crea y se pone al día con: uv run --env-file .env python scripts/migrar.py
 services:
+  # PostgreSQL 16 + TimescaleDB.
   db:
     # Versión fija: con «latest», un día Docker podría bajar otra que no abra los datos guardados.
     # Para subirla: cambiar el número, docker compose up -d y, con psql -X, ALTER EXTENSION
@@ -42,6 +44,53 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # Ingesta en directo: trae los eventos nuevos cada minuto.
+  ingesta:
+    profiles: [directo]
+    build: .
+    image: vigia-core
+    container_name: vigia-ingesta
+    restart: unless-stopped
+    init: true # para que se cierre bien al pararla
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://db:5432/${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      ALCHEMY_API_KEY: ${ALCHEMY_API_KEY:-}
+      ENVIO_API_TOKEN: ${ENVIO_API_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "python", "scripts/estado.py"]
+      start_period: 10m # al arrancar puede tener que descargar varios días
+      interval: 5m
+      timeout: 30s
+    logging:
+      driver: local # borra los mensajes antiguos; con el de fábrica crecerían sin límite
+
+  # Copia de seguridad diaria en data/copias.
+  copias:
+    profiles: [directo]
+    image: timescale/timescaledb:2.32.1-pg16
+    container_name: vigia-copias
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["sh", "/db/copiar.sh", "diaria"]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+    volumes:
+      - ./db/copias:/db:ro
+      - ./data/copias:/copias
+    logging:
+      driver: local
 
 volumes:
   vigia-pgdata:

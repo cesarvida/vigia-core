@@ -1,0 +1,34 @@
+#!/bin/sh
+# Copia de seguridad de la base de datos en /copias.
+# Uso: copiar.sh (una copia) o copiar.sh diaria (una al día, sin parar nunca)
+#
+# No incluye los eventos (29 GB) ni lo que sale de ellos: se vuelve a descargar y a calcular.
+# Se guardan las 14 últimas copias, una por día.
+set -eu
+cd /copias
+
+copiar() {
+  pg_dump --format=custom --file=copia.tmp \
+    --exclude-table-data=public.events_raw \
+    --exclude-table-data=public.ingest_files \
+    --exclude-table-data=public.progress \
+    --exclude-table-data=morpho.position_state \
+    --exclude-table-data=morpho.market_state &&
+    pg_restore --list copia.tmp >/dev/null && # ¿se puede leer?
+    mv copia.tmp "vigia_$(date +%F).dump" &&
+    ls vigia_*.dump | sort -r | tail -n +15 | xargs -r rm --
+}
+
+if [ "${1:-}" != diaria ]; then
+  copiar
+  exit
+fi
+while true; do
+  if copiar; then
+    echo "$(date +%FT%T) Copia hecha"
+    sleep 86400
+  else
+    echo "$(date +%FT%T) LA COPIA HA FALLADO: se volverá a intentar en una hora" >&2
+    sleep 3600
+  fi
+done

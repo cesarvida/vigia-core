@@ -12,6 +12,7 @@ archivo a medias y al relanzar se repite entero: ni se pierde ni se duplica.
 from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
+from typing import NamedTuple
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -47,12 +48,15 @@ FROM STDIN (FORMAT BINARY)
 """
 
 _INSERTAR = """
-INSERT INTO events_raw (chain_id, block, ts, log_index, finalized, tx_hash, address,
-  topic0, topic1, topic2, topic3, data)
-SELECT %s, block, to_timestamp(ts), log_index, block <= %s, tx_hash, address,
-  topic0, topic1, topic2, topic3, data
-FROM carga
-ON CONFLICT (tx_hash, log_index) DO NOTHING
+WITH nuevos AS (
+  INSERT INTO events_raw (chain_id, block, ts, log_index, finalized, tx_hash, address,
+    topic0, topic1, topic2, topic3, data)
+  SELECT %s, block, to_timestamp(ts), log_index, block <= %s, tx_hash, address,
+    topic0, topic1, topic2, topic3, data
+  FROM carga
+  ON CONFLICT (tx_hash, log_index) DO NOTHING
+  RETURNING block)
+SELECT count(*), min(block) FROM nuevos
 """
 
 _ANOTAR = """
@@ -67,8 +71,15 @@ def pendientes(con: Conexion, fuente: str, carpeta: Path) -> list[Path]:
     return [r for r in sorted(carpeta.glob("eventos_*.parquet")) if r.name not in hechos]
 
 
-def insertar(con: Conexion, eventos: pa.Table, definitivo: int) -> int:
-    """Inserta una tabla con ``masiva.ESQUEMA``. Devuelve cuántos eventos no estaban.
+class Nuevos(NamedTuple):
+    """Los eventos que no estaban."""
+
+    cuantos: int
+    primer_bloque: int | None
+
+
+def insertar(con: Conexion, eventos: pa.Table, definitivo: int) -> Nuevos:
+    """Inserta los eventos que falten de una tabla con ``masiva.ESQUEMA``.
 
     Los de bloques posteriores a ``definitivo`` quedan como provisionales.
     """
@@ -82,7 +93,7 @@ def insertar(con: Conexion, eventos: pa.Table, definitivo: int) -> int:
                 for fila in zip(*columnas, strict=True):
                     copia.write_row(fila)
         cur.execute(_INSERTAR, (BASE, definitivo))
-        return cur.rowcount
+        return Nuevos(*cur.fetchone() or (0, None))
 
 
 def borrar_provisionales(con: Conexion, desde: int, hasta: int | None = None) -> None:
@@ -94,8 +105,8 @@ def borrar_provisionales(con: Conexion, desde: int, hasta: int | None = None) ->
     )
 
 
-def cargar_archivo(con: Conexion, fuente: str, ruta: Path) -> tuple[int, int]:
-    """Carga un Parquet. Devuelve (filas del archivo, filas nuevas insertadas).
+def cargar_archivo(con: Conexion, fuente: str, ruta: Path) -> tuple[int, Nuevos]:
+    """Carga un Parquet. Devuelve cuántos eventos tiene y cuáles no estaban.
 
     El histórico solo contiene bloques definitivos: sustituye a lo provisional que hubiera.
     """
@@ -103,9 +114,9 @@ def cargar_archivo(con: Conexion, fuente: str, ruta: Path) -> tuple[int, int]:
     tabla = pq.read_table(ruta, columns=list(_COLUMNAS))
     with con.transaction():
         borrar_provisionales(con, desde, hasta)
-        insertadas = insertar(con, tabla, definitivo=hasta)
-        con.execute(_ANOTAR, (fuente, ruta.name, tabla.num_rows, insertadas))
-    return tabla.num_rows, insertadas
+        nuevos = insertar(con, tabla, definitivo=hasta)
+        con.execute(_ANOTAR, (fuente, ruta.name, tabla.num_rows, nuevos.cuantos))
+    return tabla.num_rows, nuevos
 
 
 def contar(con: Conexion, contratos: Collection[bytes], hasta: int) -> Counter[tuple[bytes, bytes]]:

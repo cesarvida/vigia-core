@@ -35,24 +35,22 @@ def main() -> None:
     with bd.conectar(config.variable("DATABASE_URL")) as con:
         pendientes = [r for r in carga.pendientes(con, protocolo.nombre, carpeta) if r in archivos]
         log.info("Archivos por cargar: %s", len(pendientes))
+        proceso = progreso.eventos(protocolo.nombre)
         inicio, total = time.monotonic(), 0
         for i, ruta in enumerate(pendientes, 1):
             with con.transaction():
-                filas, nuevas = carga.cargar_archivo(con, protocolo.nombre, ruta)
-                estado = progreso.leer(con, morpho_posiciones.ESTADO)
-                antiguas = (
-                    protocolo.nombre == "morpho" and nuevas and masiva.rango(ruta)[0] <= estado
-                )
-                if antiguas:
-                    morpho_posiciones.reiniciar(con)
+                filas, nuevos = carga.cargar_archivo(con, protocolo.nombre, ruta)
+                completo = progreso.leer(con, proceso)
+                hueco = nuevos.primer_bloque is not None and nuevos.primer_bloque <= completo
+                if hueco and protocolo.nombre == "morpho":
+                    morpho_posiciones.reiniciar(con)  # los saldos se calcularán otra vez
             total += filas
             ritmo = total / (time.monotonic() - inicio)
             log.info("%s/%s %s: %s filas, %s nuevas (%.0f filas/s)", i, len(pendientes), ruta.name,
-                     f"{filas:,}", f"{nuevas:,}", ritmo)  # fmt: skip
-            if antiguas:
-                log.warning("Faltaban eventos antiguos: los saldos se calcularán otra vez")
+                     f"{filas:,}", f"{nuevos.cuantos:,}", ritmo)  # fmt: skip
+            if hueco:
+                log.warning("Faltaban eventos desde el bloque %s", f"{nuevos.primer_bloque:,}")
         hasta = masiva.rango(archivos[-1])[1]
-        proceso = progreso.eventos(protocolo.nombre)
         if hasta > progreso.leer(con, proceso):
             progreso.anotar(con, proceso, hasta)
         if protocolo.nombre == "morpho":

@@ -51,7 +51,7 @@ def contar(con: Conexion) -> int:
 
 
 def test_guarda_los_valores_exactos(con: Conexion, tmp_path: Path) -> None:
-    assert carga.cargar_archivo(con, "morpho", escribir(tmp_path, 5, 5)) == (1, 1)
+    assert carga.cargar_archivo(con, "morpho", escribir(tmp_path, 5, 5)) == (1, (1, 5))
     fila = con.execute(
         "SELECT block, extract(epoch FROM ts)::bigint, log_index, finalized, tx_hash, address,"
         " topic0, topic1, topic2, topic3, data FROM events_raw"
@@ -65,15 +65,15 @@ def test_guarda_los_valores_exactos(con: Conexion, tmp_path: Path) -> None:
 
 def test_cargar_dos_veces_no_duplica(con: Conexion, tmp_path: Path) -> None:
     ruta = escribir(tmp_path, 0, 49)
-    assert carga.cargar_archivo(con, "morpho", ruta) == (50, 50)
+    assert carga.cargar_archivo(con, "morpho", ruta) == (50, (50, 0))
     con.execute("DELETE FROM ingest_files")  # como si no se hubiera anotado
-    assert carga.cargar_archivo(con, "morpho", ruta) == (50, 0)
+    assert carga.cargar_archivo(con, "morpho", ruta) == (50, (0, None))
     assert contar(con) == 50
 
 
 def test_archivos_solapados_solo_insertan_lo_nuevo(con: Conexion, tmp_path: Path) -> None:
     carga.cargar_archivo(con, "morpho", escribir(tmp_path, 0, 49))
-    assert carga.cargar_archivo(con, "morpho", escribir(tmp_path, 40, 59)) == (20, 10)
+    assert carga.cargar_archivo(con, "morpho", escribir(tmp_path, 40, 59)) == (20, (10, 50))
     assert contar(con) == 60
 
 
@@ -96,7 +96,7 @@ def test_si_falla_a_mitad_no_queda_nada(
             carga.cargar_archivo(con, "morpho", ruta)
     assert contar(con) == 0
     assert carga.pendientes(con, "morpho", tmp_path) == [ruta]
-    assert carga.cargar_archivo(con, "morpho", ruta) == (50, 50)
+    assert carga.cargar_archivo(con, "morpho", ruta) == (50, (50, 0))
 
 
 def test_cada_archivo_queda_confirmado(con: Conexion, url_bd: str, tmp_path: Path) -> None:

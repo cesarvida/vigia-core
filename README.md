@@ -7,7 +7,7 @@
 
 Este repositorio es el núcleo abierto: el indexador de eventos y el motor de riesgo determinista. Empieza por **Morpho Blue** y **Aave V3** en la red **Base**.
 
-> Estado: en construcción (fase 1, datos on-chain). El indexador ya descarga, guarda y traduce el histórico de Morpho Blue y Aave V3 en Base. Todavía no hay nada que usar en producción.
+> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho, que coincide con el contrato en todos los mercados. Faltan las posiciones de Aave, el factor de salud y todo lo que viene después.
 
 ## Alcance
 
@@ -41,35 +41,81 @@ Qué **no** es Vigía:
 Requisitos: [uv](https://docs.astral.sh/uv/), Python 3.12 (uv lo instala) y Docker.
 
 ```bash
-uv sync                       # entorno y dependencias
-cp .env.example .env          # y cambia la contraseña de la base de datos
-docker compose up -d --wait   # PostgreSQL 16 + TimescaleDB
+uv sync                            # entorno y dependencias
+uv run pytest -q                   # tests que no necesitan base de datos
+
+cp .env.example .env               # y cambia la contraseña de la base de datos
+docker compose up -d --wait        # PostgreSQL 16 + TimescaleDB
 uv run --env-file .env python scripts/migrar.py   # crea el esquema o lo pone al día
-uv run pytest -q              # tests
-uv run --env-file .env pytest -q   # también los que usan la base de datos (crean otra aparte)
+uv run --env-file .env pytest -q   # todos los tests (usan otra base de datos, aparte)
 ```
 
 Calidad del código (también en CI y en pre-commit):
 
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run mypy
-uv run pre-commit install     # una vez, para revisar antes de cada commit
+uv run pre-commit install          # una vez, para revisar antes de cada commit
 ```
+
+## Cargar los datos
+
+Necesitas dos claves gratuitas en `.env`, una de [Alchemy](https://www.alchemy.com/) y otra de [Envio HyperSync](https://docs.envio.dev/docs/HyperSync/overview), y unos 40 GB de disco. Todos los pasos se pueden cortar: al repetirlos siguen donde iban.
+
+| Paso | Comando (`uv run --env-file .env python …`) | Tarda |
+|---|---|---|
+| 1. Probar las claves | `scripts/comprobar_claves.py` | segundos |
+| 2. Descargar el histórico a Parquet (67 millones de eventos, 2,5 GB) | `scripts/descargar_eventos.py morpho` y `… aave` | 3 h y 5 h |
+| 3. Pasarlo a PostgreSQL (29 GB) | `scripts/cargar_eventos.py morpho` y `… aave` | 1 h |
+| 4. Seguir en directo | `scripts/ingesta.py` | no termina nunca |
+
+El paso 4 también funciona como servicio, junto con una copia de seguridad diaria:
+
+```bash
+docker compose --profile directo up -d --build
+docker compose --profile directo ps     # ¿sale «healthy»?
+docker logs -f vigia-ingesta            # qué está haciendo
+```
+
+Con los datos dentro:
+
+| Para qué | Comando |
+|---|---|
+| Saber hasta dónde llegan los datos | `scripts/estado.py` |
+| Posiciones de Morpho en un bloque, comparadas con el contrato | `scripts/posiciones_morpho.py [bloque]` |
+| Qué mercados de Morpho son de fiar y cuánto deben | `scripts/revisar_mercados.py` |
+| Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
+
+### Copias de seguridad
+
+El servicio `copias` guarda una al día en `data/copias` y conserva las 14 últimas. No incluye los eventos, que se pueden volver a descargar. Para recuperar una, siempre en una base de datos nueva:
+
+```bash
+docker compose --profile directo exec copias sh /db/restaurar.sh vigia_2026-12-09.dump vigia_nueva
+```
+
+Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4. Una copia en el mismo disco no protege si se rompe el disco: guárdala también en otro sitio.
 
 ## Estructura
 
 ```
 src/vigia/
-├── indexer/   lectura de eventos (histórico y tiempo real)
-├── risk/      factor de salud, distancia, probabilidad y estrés
-├── api/       API HTTP
-├── mcp/       servidor MCP
-└── alerts/    alertas
+├── indexer/       eventos, mercados y posiciones de cada protocolo
+│   ├── masiva.py      descarga del histórico
+│   ├── directo.py     ingesta en directo
+│   └── …
+├── rpc.py         lectura de la blockchain (con multicall.py)
+├── precios.py     precios en dólares (DefiLlama)
+└── migraciones.py puesta al día del esquema
+scripts/           programas que se ejecutan a mano o como servicio
 db/
-├── migrations/ cambios del esquema, por orden: cada uno se aplica una vez
-└── views/      vistas que traducen los eventos
+├── migrations/    cambios del esquema, por orden: cada uno se aplica una vez
+├── views/         vistas que traducen los eventos
+└── copias/        copias de seguridad
+docs/adr/          decisiones de arquitectura y sus motivos
 tests/
 ```
+
+Las carpetas `risk`, `api`, `mcp` y `alerts` de `src/vigia` todavía están vacías.
 
 ## Licencia
 

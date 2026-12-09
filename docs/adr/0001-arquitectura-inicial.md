@@ -3,6 +3,7 @@
 - **Estado:** aceptado
 - **Fecha:** 2026-12-02
 - **Alcance:** fases 0–2 (datos on-chain y motor de riesgo determinista)
+- **Cambios:** el [ADR-002](0002-ingesta-y-esquema.md) modifica los puntos 3 y 6
 
 ## Contexto
 

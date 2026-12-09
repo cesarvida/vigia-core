@@ -1,7 +1,7 @@
 # vigia-core — instrucciones para Claude
 
 Núcleo abierto (MIT) de Vigía: indexador de eventos y motor de riesgo de liquidación para Morpho Blue y Aave V3 en Base.
-Las decisiones de arquitectura están en `docs/adr/` (empieza por el ADR-001).
+Las decisiones de arquitectura están en `docs/adr/` (ADR-001 y ADR-002).
 
 ## Reglas
 - Vigía solo lee la blockchain: nunca firmes transacciones ni guardes claves privadas.
@@ -17,6 +17,7 @@ Las decisiones de arquitectura están en `docs/adr/` (empieza por el ADR-001).
 - BD: `docker compose up -d --wait` (PostgreSQL 16 + TimescaleDB) y `uv run --env-file .env python scripts/migrar.py`
   - Para cambiar el esquema, añade un archivo en `db/migrations/`: los ya publicados no se editan.
   - Tests con BD: `uv run --env-file .env pytest -q` (usan una base de datos aparte, `vigia_test`)
+- Ingesta en directo y copias, como servicio: `docker compose --profile directo up -d --build`. ¿Está al día?: `uv run --env-file .env python scripts/estado.py`
 - Comprobar las claves de `.env`: `uv run --env-file .env python scripts/comprobar_claves.py`
 
 ## Forma de trabajo del proyecto

@@ -168,7 +168,7 @@ def test_cargar_despues_el_historico_no_duplica(con: Conexion, tmp_path: Path) -
     datos = tablas([(1, 0, 11), (2, 0, 21), (3, 0, 39)])  # el bloque 3 acabó siendo otro
     ruta = tmp_path / "eventos_0000000000_0000000003.parquet"
     pq.write_table(masiva.normalizar(datos.logs, datos.blocks), ruta)
-    assert carga.cargar_archivo(con, "morpho", ruta) == (3, 2)
+    assert carga.cargar_archivo(con, "morpho", ruta) == (3, (2, 2))
     assert guardados(con) == esperados([[], [11], [21], [39]], definitivo=3)
 
 
@@ -272,6 +272,18 @@ def test_si_el_nodo_falla_al_empezar_da_error(crear: Callable[..., directo.Inges
     nodo.caido = True
     with pytest.raises(RuntimeError, match="qué contratos seguir"):
         asyncio.run(crear([[]], nodo, lambda: 0.0).vuelta())
+
+
+def test_no_puede_haber_dos_ingestas_a_la_vez(
+    crear: Callable[..., directo.Ingesta], con_confirmada: Conexion
+) -> None:
+    ingesta = crear([[], [11]], NodoFalso(), lambda: 0.0)
+    con_confirmada.execute("SELECT pg_advisory_lock(%s)", (directo.CERROJO,))
+    with pytest.raises(RuntimeError, match="otra ingesta"):
+        asyncio.run(ingesta.vuelta())
+    con_confirmada.execute("SELECT pg_advisory_unlock(%s)", (directo.CERROJO,))
+    asyncio.run(ingesta.vuelta())  # y al acabar lo suelta: la siguiente también funciona
+    asyncio.run(ingesta.vuelta())
 
 
 def test_al_nodo_solo_se_le_pregunta_de_vez_en_cuando(

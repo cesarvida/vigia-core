@@ -38,6 +38,9 @@ log = logging.getLogger(__name__)
 
 PROCESOS = [progreso.eventos(nombre) for nombre in PROTOCOLOS]
 
+CERROJO = 8453
+"""Número del cerrojo de PostgreSQL que impide que funcionen dos ingestas a la vez."""
+
 CADA_DEFINITIVO = 5 * 60
 """Segundos entre preguntas por el último bloque definitivo y por los contratos que hay que seguir.
 
@@ -109,6 +112,8 @@ class Ingesta:
         inicio = self.reloj()
         # Una conexión por vuelta: si la base de datos se reinicia, la siguiente funciona.
         with bd.conectar(self.url_bd) as con:
+            if con.execute("SELECT pg_try_advisory_lock(%s)", (CERROJO,)).fetchone() != (True,):
+                raise RuntimeError("Ya hay otra ingesta funcionando con esta base de datos")
             hasta, leidos = await actualizar(con, self.cliente, self.filtro, self.definitivo)
             nuevos = mercados.actualizar(con)
             morpho_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("morpho")))
