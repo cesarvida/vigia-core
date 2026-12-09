@@ -10,7 +10,7 @@ COPY . .
 RUN uv sync --locked
 
 # 2. La imagen final: solo Python y la aplicación, con un usuario sin permisos de administrador.
-FROM python:3.12-slim-trixie
+FROM python:3.13-slim-trixie
 RUN useradd --system --uid 999 vigia
 COPY --from=instalacion /app /app
 WORKDIR /app
