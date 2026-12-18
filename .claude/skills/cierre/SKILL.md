@@ -25,5 +25,10 @@ disable-model-invocation: true
      «Historial de la guía».
    - Termina con `uv run python ../vigia-ml/docs/revisar_guia.py --anotar` (apunta los commits
      revisados y vuelve a comprobar): no debe avisar de nada. Haz commit en vigia-ml.
-7. Pregúntame qué he aprendido y guárdalo con mis palabras en «Aprendido».
+7. «Aprendido»: hazme tres preguntas concretas sobre lo hecho en esta sesión:
+   - qué me costó entender o qué se rompió;
+   - que explique con mis palabras su idea clave (por ejemplo, en T05: qué es un saldo escalado y por qué se redondea);
+   - qué haría distinto la próxima vez.
+   Guarda mis respuestas tal cual en «Aprendido» de la sesión. No escribas un borrador tuyo ni copies el
+   de otra sesión: si no contesto, déjalo vacío y apúntalo en «Pendiente manual» de ../vigia-ml/docs/ESTADO.md.
 8. Dime a qué hora ha quedado el Fin de la sesión.
