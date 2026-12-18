@@ -6,7 +6,7 @@ disable-model-invocation: true
 Estado del repositorio:
 !`git status --short`
 
-1. Lee CLAUDE.md y ../vigia-ml/docs/ESTADO.md.
+1. Lee ../vigia-ml/docs/ESTADO.md. CLAUDE.md no hace falta: se carga solo al abrir la sesión, con el de vigia-ml.
 2. Con el MCP de Notion, busca en «Tareas» la primera tarea (por Orden) con Estado distinto de «Hecha».
    Lee «Qué hacer», «Hecho cuando…», «Secciones del PDF», «Siguiente paso» y «Notas».
    Lee en ../vigia-ml/docs/plan/ las secciones del plan que indica «Secciones del PDF».

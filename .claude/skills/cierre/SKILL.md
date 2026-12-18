@@ -3,7 +3,7 @@ name: cierre
 description: Cierra la sesión de Vigía y deja Notion, el repositorio y el plan al día
 disable-model-invocation: true
 ---
-1. Resume lo hecho en 2-5 líneas (qué, archivos y commits). Comprueba que pasan pytest, ruff y mypy; haz commit.
+1. Resume lo hecho en 2-5 líneas (qué, archivos y commits). Comprueba que pasan pytest, ruff (check y format --check) y mypy, como en la CI; haz commit.
 2. En Notion, en la sesión abierta de la tarea en curso: rellena «Qué hice», «Modelo» y «Commits».
    Pon Fin = ahora, salvo que te diga otra hora (por ejemplo, si paré antes).
 3. En la tarea: actualiza «Siguiente paso» y «Notas». Si se cumple «Hecho cuando…», pon Estado = Hecha
