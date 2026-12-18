@@ -6,6 +6,7 @@
       "Bash(git diff *)",
       "Bash(git log *)",
       "Bash(uv run pytest *)",
+      "Bash(uv run --env-file .env pytest *)",
       "Bash(uv run ruff check *)",
       "Bash(uv run ruff format --check *)",
       "Bash(uv run mypy *)",
@@ -13,6 +14,7 @@
       "Bash(rtk git diff *)",
       "Bash(rtk git log *)",
       "Bash(uv run rtk pytest *)",
+      "Bash(rtk uv run --env-file .env pytest *)",
       "Bash(uv run rtk ruff check *)",
       "Bash(uv run rtk ruff format --check *)",
       "Bash(uv run rtk mypy *)",
@@ -20,6 +22,7 @@
       "PowerShell(git diff *)",
       "PowerShell(git log *)",
       "PowerShell(uv run pytest *)",
+      "PowerShell(uv run --env-file .env pytest *)",
       "PowerShell(uv run ruff check *)",
       "PowerShell(uv run ruff format --check *)",
       "PowerShell(uv run mypy *)"
