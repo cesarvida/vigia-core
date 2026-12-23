@@ -63,7 +63,6 @@ services:
       PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       ALCHEMY_API_KEY: ${ALCHEMY_API_KEY:-}
-      ENVIO_API_TOKEN: ${ENVIO_API_TOKEN:-}
     healthcheck:
       test: ["CMD", "python", "scripts/estado.py"]
       start_period: 10m # al arrancar puede tener que descargar varios días

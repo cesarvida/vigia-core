@@ -13,6 +13,9 @@ BASE = 8453
 HYPERSYNC = "https://base.hypersync.xyz"
 RPC_RESPALDO = "https://base-rpc.publicnode.com"
 """Nodo público y sin clave, por si falla Alchemy. Solo guarda el estado de los últimos bloques."""
+NODOS_DE_EVENTOS = (RPC_RESPALDO, "https://base.gateway.tenderly.co")
+"""De dónde se leen los eventos nuevos, por orden. Son públicos y sin clave. Alchemy no vale: su
+plan gratuito solo deja pedir 10 bloques de eventos de una vez."""
 
 
 def variable(nombre: str) -> str:

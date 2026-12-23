@@ -1,4 +1,7 @@
-"""Ingesta en directo: mantiene la base de datos al día preguntando a HyperSync cada poco.
+"""Ingesta en directo: mantiene la base de datos al día preguntando a un nodo cada poco.
+
+Los eventos se piden con ``eth_getLogs`` (ver ``getlogs``) en tramos de ``TRAMO`` bloques y nunca
+más allá del último bloque que tiene el nodo.
 
 Los bloques más recientes aún pueden cambiar: si dos nodos crean a la vez bloques distintos, la red
 acaba descartando uno (una «reorganización»). Base los da por definitivos a los 15-20 minutos. Por
@@ -7,8 +10,9 @@ eso los eventos se guardan de dos maneras:
 - Los demás son provisionales. En cada vuelta se borran y se descargan otra vez, así que cualquier
   reorganización queda corregida a la vuelta siguiente.
 
-Cada página se guarda en una sola transacción: borrar lo provisional, insertar lo nuevo y anotar
-hasta dónde se ha llegado. Si el programa se corta, al arrancar sigue por ahí.
+Los tramos definitivos se guardan de uno en uno, y toda la parte provisional, de una vez. Cada
+guardado es una sola transacción: borrar lo provisional, insertar lo nuevo y anotar hasta dónde se
+ha llegado. Si el programa se corta, al arrancar sigue por ahí.
 """
 
 import logging
@@ -27,11 +31,11 @@ from vigia.indexer import (
     bloques,
     carga,
     fiabilidad,
-    masiva,
     mercados,
     morpho_posiciones,
 )
-from vigia.indexer.masiva import ClienteArrow, Filtro
+from vigia.indexer.getlogs import NodosDeEventos
+from vigia.indexer.masiva import Filtro
 from vigia.indexer.protocolos import PROTOCOLOS
 from vigia.rpc import LlamarLote
 
@@ -41,6 +45,12 @@ PROCESOS = [progreso.eventos(nombre) for nombre in PROTOCOLOS]
 
 CERROJO = 8453
 """Número del cerrojo de PostgreSQL que impide que funcionen dos ingestas a la vez."""
+
+TRAMO = 2_000
+"""Bloques que se piden de una vez. Base recomienda no pasar de unos 2.000.
+
+En marcha, cada vuelta vuelve a leer desde el último bloque definitivo: de 4.500 a 7.500 bloques (de
+15 a 25 minutos, con bloques de 0,2 s), o sea, tres o cuatro tramos."""
 
 CADA_DEFINITIVO = 5 * 60
 """Segundos entre preguntas por el último bloque definitivo y por los contratos que hay que seguir.
@@ -73,25 +83,30 @@ def _guardar(con: Conexion, eventos: pa.Table, desde: int, hasta: int, definitiv
                 progreso.anotar(con, proceso, completo)
 
 
-async def actualizar(
-    con: Conexion, cliente: ClienteArrow, filtro: Filtro, definitivo: int, max_logs: int = 20_000
+def actualizar(
+    con: Conexion, nodos: NodosDeEventos, filtro: Filtro, definitivo: int, tramo: int = TRAMO
 ) -> tuple[int, int]:
     """Descarga lo que falte hasta el último bloque. Devuelve (último bloque, eventos leídos)."""
     bloque = min(progreso.leer(con, p) for p in PROCESOS) + 1
     if bloque == 0:
         raise RuntimeError("Falta el histórico: ejecuta antes descargar_eventos y cargar_eventos")
+    ultimo = nodos.ultimo_bloque(minimo=definitivo)
     leidos = 0
-    while True:
-        resp = await cliente.get_arrow(masiva.consulta(filtro, bloque, None, max_logs))
-        if resp.next_block <= bloque:  # HyperSync todavía no tiene ese bloque
-            break
-        eventos = masiva.normalizar(resp.data.logs, resp.data.blocks)
-        _guardar(con, eventos, bloque, resp.next_block - 1, definitivo)
-        leidos += eventos.num_rows
-        bloque = resp.next_block
-        if resp.archive_height is None or bloque > resp.archive_height:
-            break
-    return bloque - 1, leidos
+    sin_guardar = bloque
+    partes: list[pa.Table] = []
+    for n, desde in enumerate(range(bloque, ultimo + 1, tramo), start=1):
+        hasta = min(desde + tramo - 1, ultimo)
+        partes.append(nodos.eventos(filtro, desde, hasta))
+        # Un tramo definitivo se guarda ya, para no volver a pedirlo si algo falla después. Lo
+        # provisional, todo de una vez: repuesto por partes, quedaría un rato incompleto.
+        if hasta <= definitivo or hasta == ultimo:
+            eventos = pa.concat_tables(partes)
+            _guardar(con, eventos, sin_guardar, hasta, definitivo)
+            leidos += eventos.num_rows
+            sin_guardar, partes = hasta + 1, []
+        if n % 100 == 0:  # solo pasa al ponerse al día tras un parón
+            log.info("Poniéndose al día: bloque %s de %s", f"{hasta:,}", f"{ultimo:,}")
+    return max(ultimo, bloque - 1), leidos
 
 
 class Ingesta:
@@ -100,19 +115,19 @@ class Ingesta:
     def __init__(
         self,
         url_bd: str,
-        cliente: ClienteArrow,
+        nodos: NodosDeEventos,
         llamar: LlamarLote,
         reloj: Callable[[], float] = time.monotonic,
     ) -> None:
         self.url_bd = url_bd
-        self.cliente = cliente
+        self.nodos = nodos
         self.llamar = llamar
         self.reloj = reloj
         self.definitivo = -1
         self.filtro: dict[tuple[str, ...], Sequence[str]] = {}
         self._proxima_vez: dict[str, float] = {}
 
-    async def vuelta(self) -> None:
+    def vuelta(self) -> None:
         self._de_vez_en_cuando("bloque definitivo", CADA_DEFINITIVO, self._leer_definitivo)
         if not self.filtro:
             raise RuntimeError("No se sabe qué contratos seguir: el nodo no contesta")
@@ -121,7 +136,7 @@ class Ingesta:
         with bd.conectar(self.url_bd) as con:
             if con.execute("SELECT pg_try_advisory_lock(%s)", (CERROJO,)).fetchone() != (True,):
                 raise RuntimeError("Ya hay otra ingesta funcionando con esta base de datos")
-            hasta, leidos = await actualizar(con, self.cliente, self.filtro, self.definitivo)
+            hasta, leidos = actualizar(con, self.nodos, self.filtro, self.definitivo)
             nuevos = mercados.actualizar(con)
             # Las reglas, antes de sumar Aave: así aave.reserves ya conoce los aTokens nuevos.
             self._de_vez_en_cuando("reglas de Aave", CADA_REGLAS, lambda: self._leer_reglas(con))

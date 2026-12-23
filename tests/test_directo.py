@@ -1,6 +1,5 @@
 """Tests de la ingesta en directo, con una cadena inventada que a veces se reorganiza."""
 
-import asyncio
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +13,7 @@ from hypothesis import strategies as st
 
 from vigia import progreso
 from vigia.bd import Conexion
-from vigia.indexer import carga, directo, masiva
+from vigia.indexer import carga, directo, getlogs, masiva
 from vigia.rpc import Llamada, Respuesta
 
 FILTRO: masiva.Filtro = {("0xbb",): ["0x01"]}
@@ -22,35 +21,50 @@ Cadena = list[list[int]]
 """Los eventos de cada bloque. Cada evento es un número distinto."""
 
 
-class HyperSyncFalso:
-    """Sirve ``cadena`` en páginas de ``por_pagina`` bloques."""
+def un_log(bloque: int, posicion: int, numero: int) -> dict[str, Any]:
+    """Un evento como lo da ``eth_getLogs``."""
+    return {
+        "blockNumber": hex(bloque),
+        "blockTimestamp": hex(1_700_000_000 + bloque),
+        "logIndex": hex(posicion),
+        "transactionHash": "0x" + numero.to_bytes(32, "big").hex(),
+        "address": "0x" + "bb" * 20,
+        "topics": ["0x" + "01" * 32],
+        "data": "0x",
+    }
 
-    def __init__(self, cadena: Cadena, por_pagina: int = 10) -> None:
+
+class CadenaFalsa:
+    """Un nodo que sirve ``cadena`` y apunta desde qué bloque le piden eventos."""
+
+    def __init__(self, cadena: Cadena) -> None:
         self.cadena = cadena
-        self.por_pagina = por_pagina
         self.peticiones: list[int] = []
         self.caer_tras: int | None = None
 
-    async def get_arrow(self, q: Any) -> SimpleNamespace:
+    def __call__(self, llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        return [self._responder(metodo, params) for metodo, params in llamadas]
+
+    def _responder(self, metodo: str, params: list[Any]) -> Respuesta:
+        if metodo == "eth_blockNumber":
+            return {"result": hex(len(self.cadena) - 1)}
+        assert metodo == "eth_getLogs"
         if self.caer_tras is not None and len(self.peticiones) >= self.caer_tras:
-            raise ConnectionError("corte de red simulado")
-        self.peticiones.append(q.from_block)
-        assert q.to_block is None
-        hasta = min(q.from_block + self.por_pagina, len(self.cadena))
-        eventos = [
-            (b, i, e) for b in range(q.from_block, hasta) for i, e in enumerate(self.cadena[b])
+            raise RuntimeError("corte de red simulado")
+        desde, hasta = int(params[0]["fromBlock"], 16), int(params[0]["toBlock"], 16)
+        if hasta >= len(self.cadena):  # lo que contesta un nodo de verdad
+            return {"error": {"message": "block range extends beyond current head block"}}
+        if "0xbb" not in params[0]["address"]:
+            return {"result": []}
+        self.peticiones.append(desde)
+        logs = [
+            un_log(b, i, e) for b in range(desde, hasta + 1) for i, e in enumerate(self.cadena[b])
         ]
-        return SimpleNamespace(
-            next_block=max(hasta, q.from_block),
-            archive_height=len(self.cadena) - 1,
-            data=tablas(eventos),
-        )
+        return {"result": logs}
 
 
 def tablas(eventos: Sequence[tuple[int, int, int]]) -> SimpleNamespace:
-    """Eventos (bloque, posición, número) como los da HyperSync: None si no hay ninguno."""
-    if not eventos:
-        return SimpleNamespace(logs=None, blocks=None)
+    """Eventos (bloque, posición, número) como los da HyperSync, que es como llega el histórico."""
     n = len(eventos)
     bloques = sorted({b for b, _, _ in eventos})
     logs = pa.table(
@@ -71,8 +85,10 @@ def tablas(eventos: Sequence[tuple[int, int, int]]) -> SimpleNamespace:
     return SimpleNamespace(logs=logs, blocks=blocks)
 
 
-def actualizar(con: Conexion, hypersync: HyperSyncFalso, definitivo: int) -> tuple[int, int]:
-    return asyncio.run(directo.actualizar(con, hypersync, FILTRO, definitivo))
+def actualizar(
+    con: Conexion, nodo: CadenaFalsa, definitivo: int, tramo: int = 10
+) -> tuple[int, int]:
+    return directo.actualizar(con, getlogs.NodosDeEventos([nodo]), FILTRO, definitivo, tramo)
 
 
 def empezar(con: Conexion, bloque: int = 0) -> None:
@@ -95,76 +111,92 @@ def esperados(cadena: Cadena, definitivo: int) -> list[tuple[int, int, int, bool
 def test_lo_reciente_es_provisional_hasta_que_es_definitivo(con: Conexion) -> None:
     cadena = [[], [11], [], [31, 32], [41]]
     empezar(con)
-    hypersync = HyperSyncFalso(cadena)
-    assert actualizar(con, hypersync, definitivo=1) == (4, 4)
+    nodo = CadenaFalsa(cadena)
+    assert actualizar(con, nodo, definitivo=1) == (4, 4)
     assert guardados(con) == esperados(cadena, definitivo=1)
     assert [progreso.leer(con, p) for p in directo.PROCESOS] == [1, 1]
 
     cadena += [[], [61]]
-    assert actualizar(con, hypersync, definitivo=3) == (6, 4)  # vuelve a leer lo provisional
+    assert actualizar(con, nodo, definitivo=3) == (6, 4)  # vuelve a leer lo provisional
     assert guardados(con) == esperados(cadena, definitivo=3)
-    assert hypersync.peticiones == [1, 2]
+    assert nodo.peticiones == [1, 2]
 
 
 def test_una_reorganizacion_se_corrige_en_la_vuelta_siguiente(con: Conexion) -> None:
     empezar(con)
-    actualizar(con, HyperSyncFalso([[], [11], [21], [31], [41]]), definitivo=1)
+    actualizar(con, CadenaFalsa([[], [11], [21], [31], [41]]), definitivo=1)
     # El evento 21 cambia de bloque, el 31 desaparece y la cadena es más corta.
     otra = [[], [11], [], [39, 21]]
-    actualizar(con, HyperSyncFalso(otra), definitivo=1)
+    actualizar(con, CadenaFalsa(otra), definitivo=1)
     assert guardados(con) == esperados(otra, definitivo=1)
 
 
-def test_si_hypersync_va_con_retraso_no_se_pierde_nada(con: Conexion) -> None:
+def test_si_el_nodo_va_con_retraso_no_se_pierde_nada(con: Conexion) -> None:
     cadena = [[], [11], [21], [31]]
     empezar(con)
-    actualizar(con, HyperSyncFalso(cadena), definitivo=3)
-    atrasado = HyperSyncFalso(cadena[:2])
-    assert actualizar(con, atrasado, definitivo=5) == (3, 0)
+    actualizar(con, CadenaFalsa(cadena), definitivo=3)
+    atrasado = CadenaFalsa(cadena[:2])
+    assert actualizar(con, atrasado, definitivo=1) == (3, 0)
     assert guardados(con) == esperados(cadena, definitivo=3)
     assert progreso.leer(con, "eventos.morpho") == 3
 
 
-def test_lo_que_hypersync_no_ha_servido_no_se_da_por_hecho(con: Conexion) -> None:
-    """Aunque el nodo diga que el bloque 9 ya es definitivo, HyperSync solo llega al 2."""
+def test_un_nodo_parado_no_vale_y_se_pregunta_al_de_reserva(con: Conexion) -> None:
+    cadena = [[], [11], [21], [31]]
     empezar(con)
-    actualizar(con, HyperSyncFalso([[], [11], []]), definitivo=9)
-    assert progreso.leer(con, "eventos.morpho") == 2
+    parado = CadenaFalsa(cadena[:2])  # se quedó en el bloque 1, y el 3 ya es definitivo
+    with pytest.raises(RuntimeError, match="atrasado"):
+        actualizar(con, parado, definitivo=3)
+    assert progreso.leer(con, "eventos.morpho") == 0
+    nodos = getlogs.NodosDeEventos([parado, CadenaFalsa(cadena)])
+    assert directo.actualizar(con, nodos, FILTRO, 3, tramo=10) == (3, 3)
+    assert guardados(con) == esperados(cadena, definitivo=3)
+
+
+def test_si_falla_un_tramo_lo_provisional_sigue_entero(con: Conexion) -> None:
+    cadena = [[], [11], [21], [31], [41], [51]]
+    empezar(con)
+    actualizar(con, CadenaFalsa(cadena), definitivo=1, tramo=2)
+    nodo = CadenaFalsa(cadena)
+    nodo.caer_tras = 1  # contesta el primer tramo y se cae
+    with pytest.raises(RuntimeError, match="corte de red"):
+        actualizar(con, nodo, definitivo=1, tramo=2)
+    assert guardados(con) == esperados(cadena, definitivo=1)
 
 
 def test_corte_a_mitad_y_reanudacion(con: Conexion) -> None:
     cadena = [[b] for b in range(50)]
     cadena[0] = []
     empezar(con)
-    hypersync = HyperSyncFalso(cadena)
-    hypersync.caer_tras = 2
-    with pytest.raises(ConnectionError):
-        actualizar(con, hypersync, definitivo=40)
-    assert progreso.leer(con, "eventos.morpho") == 20  # dos páginas de 10 bloques
-    hypersync.caer_tras = None
-    actualizar(con, hypersync, definitivo=40)
-    assert hypersync.peticiones == [1, 11, 21, 31, 41]
+    nodo = CadenaFalsa(cadena)
+    nodo.caer_tras = 2
+    with pytest.raises(RuntimeError, match="corte de red"):
+        actualizar(con, nodo, definitivo=40)
+    assert progreso.leer(con, "eventos.morpho") == 20  # dos tramos de 10 bloques
+    nodo.caer_tras = None
+    actualizar(con, nodo, definitivo=40)
+    assert nodo.peticiones == [1, 11, 21, 31, 41]
     assert guardados(con) == esperados(cadena, definitivo=40)
 
 
 def test_sin_el_historico_no_empieza(con: Conexion) -> None:
     progreso.anotar(con, "eventos.morpho", 5)  # falta el de Aave
     with pytest.raises(RuntimeError, match="Falta el histórico"):
-        actualizar(con, HyperSyncFalso([[]]), definitivo=0)
+        actualizar(con, CadenaFalsa([[]]), definitivo=0)
 
 
 def test_el_protocolo_mas_adelantado_no_retrocede(con: Conexion) -> None:
     empezar(con, 3)
     progreso.anotar(con, "eventos.aave", 1)
     cadena = [[], [], [21], [31], [41]]
-    actualizar(con, HyperSyncFalso(cadena, por_pagina=1), definitivo=2)
+    actualizar(con, CadenaFalsa(cadena), definitivo=2, tramo=1)
     assert [progreso.leer(con, p) for p in directo.PROCESOS] == [3, 2]
 
 
 def test_cargar_despues_el_historico_no_duplica(con: Conexion, tmp_path: Path) -> None:
     cadena = [[], [11], [21], [31]]
     empezar(con)
-    actualizar(con, HyperSyncFalso(cadena), definitivo=1)
+    actualizar(con, CadenaFalsa(cadena), definitivo=1)
     datos = tablas([(1, 0, 11), (2, 0, 21), (3, 0, 39)])  # el bloque 3 acabó siendo otro
     ruta = tmp_path / "eventos_0000000000_0000000003.parquet"
     pq.write_table(masiva.normalizar(datos.logs, datos.blocks), ruta)
@@ -204,12 +236,12 @@ def vueltas(draw: st.DrawFn) -> list[tuple[Cadena, int]]:
 )
 @given(vueltas(), st.integers(1, 5))
 def test_pase_lo_que_pase_se_guarda_la_cadena_buena(
-    con: Conexion, estados: list[tuple[Cadena, int]], por_pagina: int
+    con: Conexion, estados: list[tuple[Cadena, int]], tramo: int
 ) -> None:
     with con.transaction(force_rollback=True):
         empezar(con)
         for cadena, definitivo in estados:
-            actualizar(con, HyperSyncFalso(cadena, por_pagina), definitivo)
+            actualizar(con, CadenaFalsa(cadena), definitivo, tramo)
             assert guardados(con) == esperados(cadena, definitivo)
             assert progreso.leer(con, "eventos.morpho") == definitivo
 
@@ -243,7 +275,8 @@ def crear(
     empezar(con_confirmada)
 
     def nueva(cadena: Cadena, nodo: NodoFalso, reloj: Callable[[], float]) -> directo.Ingesta:
-        return directo.Ingesta(url_bd, HyperSyncFalso(cadena), nodo, reloj)
+        eventos = getlogs.NodosDeEventos([CadenaFalsa(cadena)])
+        return directo.Ingesta(url_bd, eventos, nodo, reloj)
 
     return nueva
 
@@ -253,18 +286,18 @@ def test_si_el_nodo_falla_la_ingesta_sigue(
 ) -> None:
     cadena, nodo, ahora = [[], [11], [21]], NodoFalso(), [0.0]
     ingesta = crear(cadena, nodo, lambda: ahora[0])
-    asyncio.run(ingesta.vuelta())
+    ingesta.vuelta()
     assert guardados(con_confirmada) == esperados(cadena, definitivo=1)
 
     nodo.caido = True
     ahora[0] += directo.CADA_DEFINITIVO
     cadena.append([31])
-    asyncio.run(ingesta.vuelta())  # entran eventos nuevos, con el bloque definitivo de antes
+    ingesta.vuelta()  # entran eventos nuevos, con el bloque definitivo de antes
     assert guardados(con_confirmada) == esperados(cadena, definitivo=1)
 
     nodo.caido, nodo.definitivo = False, 2
     ahora[0] += 60  # en la vuelta siguiente ya se le vuelve a preguntar
-    asyncio.run(ingesta.vuelta())
+    ingesta.vuelta()
     assert guardados(con_confirmada) == esperados(cadena, definitivo=2)
 
 
@@ -272,7 +305,7 @@ def test_si_el_nodo_falla_al_empezar_da_error(crear: Callable[..., directo.Inges
     nodo = NodoFalso()
     nodo.caido = True
     with pytest.raises(RuntimeError, match="qué contratos seguir"):
-        asyncio.run(crear([[]], nodo, lambda: 0.0).vuelta())
+        crear([[]], nodo, lambda: 0.0).vuelta()
 
 
 def test_no_puede_haber_dos_ingestas_a_la_vez(
@@ -281,10 +314,10 @@ def test_no_puede_haber_dos_ingestas_a_la_vez(
     ingesta = crear([[], [11]], NodoFalso(), lambda: 0.0)
     con_confirmada.execute("SELECT pg_advisory_lock(%s)", (directo.CERROJO,))
     with pytest.raises(RuntimeError, match="otra ingesta"):
-        asyncio.run(ingesta.vuelta())
+        ingesta.vuelta()
     con_confirmada.execute("SELECT pg_advisory_unlock(%s)", (directo.CERROJO,))
-    asyncio.run(ingesta.vuelta())  # y al acabar lo suelta: la siguiente también funciona
-    asyncio.run(ingesta.vuelta())
+    ingesta.vuelta()  # y al acabar lo suelta: la siguiente también funciona
+    ingesta.vuelta()
 
 
 @pytest.mark.parametrize("fallo", [RuntimeError("DefiLlama no contesta"), ValueError("raro")])
@@ -306,7 +339,7 @@ def test_si_una_lectura_falla_se_espera_antes_de_repetirla(
     monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", revisar)
     ingesta = crear([[], [11]], NodoFalso(), lambda: ahora[0])
     for _ in range(150):  # dos horas y media
-        asyncio.run(ingesta.vuelta())
+        ingesta.vuelta()
         ahora[0] += 60
     assert intentos == [0, 3_600]
     assert progreso.leer(con_confirmada, "eventos.morpho") == 1
@@ -317,14 +350,14 @@ def test_al_nodo_solo_se_le_pregunta_de_vez_en_cuando(
     crear: Callable[..., directo.Ingesta],
 ) -> None:
     nodo, ahora = NodoFalso(), [0.0]
-    ingesta = crear([[], []], nodo, lambda: ahora[0])
-    asyncio.run(ingesta.vuelta())
+    ingesta = crear([[]] * 8, nodo, lambda: ahora[0])
+    ingesta.vuelta()
     nodo.definitivo = 7
     ahora[0] += directo.CADA_DEFINITIVO - 1
-    asyncio.run(ingesta.vuelta())
+    ingesta.vuelta()
     assert ingesta.definitivo == 1
     ahora[0] += 1
-    asyncio.run(ingesta.vuelta())
+    ingesta.vuelta()
     assert ingesta.definitivo == 7
 
 
@@ -344,10 +377,10 @@ def test_si_hay_contratos_nuevos_las_reglas_se_leen_enseguida(
     monkeypatch.setattr("vigia.indexer.aave_reservas.leer_reservas", leer_reservas)
     ingesta = crear([[], [], [], []], NodoFalso(), lambda: ahora[0])
     for _ in range(5):  # cinco minutos, con los mismos contratos
-        asyncio.run(ingesta.vuelta())
+        ingesta.vuelta()
         ahora[0] += 60
     contratos[("0xcc",)] = ["0x02"]  # el aToken nuevo
     for _ in range(5):
-        asyncio.run(ingesta.vuelta())
+        ingesta.vuelta()
         ahora[0] += 60
     assert lecturas == [0, directo.CADA_DEFINITIVO]

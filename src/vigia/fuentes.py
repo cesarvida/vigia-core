@@ -5,6 +5,7 @@ from typing import Any
 import hypersync
 
 from vigia import config, rpc
+from vigia.indexer import getlogs
 
 
 def nodo() -> rpc.LlamarLote:
@@ -12,8 +13,17 @@ def nodo() -> rpc.LlamarLote:
     return rpc.cliente_rpc(config.nodos())
 
 
+def nodos_de_eventos() -> getlogs.NodosDeEventos:
+    """Nodos de los que leer los eventos nuevos, sin clave."""
+    # Poca espera y un solo reintento: si uno no contesta, mejor pasar pronto al otro. No se
+    # recuerda que falló, y cada vuelta son varias peticiones.
+    return getlogs.NodosDeEventos(
+        [rpc.cliente_rpc(url, timeout=10, reintentos=1) for url in config.NODOS_DE_EVENTOS]
+    )
+
+
 def cliente_hypersync() -> Any:
-    """Envio HyperSync, para descargar eventos."""
+    """Envio HyperSync, para descargar el histórico."""
     return hypersync.HypersyncClient(
         hypersync.ClientConfig(
             url=config.HYPERSYNC,
