@@ -13,6 +13,9 @@ Sin bloque, toma el último del que están todos los eventos de los dos protocol
   reconstruida y con la que guarda el contrato (``position`` y ``market``). El precio del oráculo,
   el LLTV y los intereses pendientes se leen una vez y valen para los dos.
 
+Los saldos de Aave y los intereses de Morpho salen de ``vigia.risk.fotos``, las mismas piezas que
+usan las fotos.
+
 Aprueba si al menos el 99 % difiere menos de un 0,1 %. Guarda data/examenes/hf_<bloque>.parquet.
 """
 
@@ -27,7 +30,7 @@ from vigia import bd, config, fuentes, progreso
 from vigia.indexer import aave_posiciones as AP
 from vigia.indexer import aave_reservas, bloques, fiabilidad
 from vigia.indexer import morpho_posiciones as MP
-from vigia.risk import salud
+from vigia.risk import fotos, salud
 
 MUESTRA = 100
 """Posiciones de cada protocolo."""
@@ -89,8 +92,7 @@ def main() -> None:
     ts = bloques.lector_rpc(llamar)([bloque])[bloque]
 
     def al_dia(deuda: MP.DeudaMercado, mercado: bytes) -> MP.DeudaMercado:
-        segundos = ts - estados[mercado].actualizado
-        return deuda.con_interes(MP.interes_pendiente(deuda.activos, tasas[mercado], segundos))
+        return fotos.deuda_al_dia(deuda, tasas[mercado], ts - estados[mercado].actualizado)
 
     contrato = MP.leer_posiciones(llamar, [(p.mercado, p.direccion) for p in muestra], bloque)
     for p, (participaciones, garantia) in zip(muestra, contrato, strict=True):
@@ -116,17 +118,7 @@ def main() -> None:
     precios_aave = AP.leer_precios(llamar, activos, bloque)
     indices = AP.leer_indices(llamar, activos, bloque)
     for u, cadena in zip(usuarios, AP.leer_salud(llamar, usuarios, bloque), strict=True):
-        saldos = [
-            salud.SaldoAave(
-                depositado=AP.a_importe(q.depositado, indices[q.activo][0], bloque, False),
-                deuda=AP.a_importe(q.deuda, indices[q.activo][1], bloque, True),
-                garantia=q.garantia,
-                precio=precios_aave[q.activo],
-                decimales=reglas.decimales[q.activo],
-                umbral=reglas.umbral(q.activo, q.emode),
-            )
-            for q in por_usuario[u]
-        ]
+        saldos = fotos.saldos_aave(por_usuario[u], indices, precios_aave, reglas, bloque)
         filas.append(("aave", "", "0x" + u.hex(), salud.aave(saldos), cadena))
 
     # ------------------------------------------------------------------------------- resultado
