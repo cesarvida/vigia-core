@@ -10,6 +10,7 @@ tokens que no conoce simplemente no aparecen.
 Se pide siempre por dirección, nunca por símbolo: cualquiera puede crear un token llamado «USDC».
 """
 
+import copy
 import json
 import math
 import time
@@ -59,6 +60,16 @@ class ClienteDefiLlama:
         self.reintentos = reintentos
         self.espera = espera
         self.http = httpx.Client(base_url=URL, timeout=60, transport=transport)
+        self.antes_de_pedir: Callable[[], None] = lambda: None
+
+    def con_plazo(self, comprobar: Callable[[], None]) -> "ClienteDefiLlama":
+        """El mismo cliente, que llama a ``comprobar`` antes de cada intento.
+
+        Si ``comprobar`` lanza una excepción, no se pide nada más.
+        """
+        copia = copy.copy(self)
+        copia.antes_de_pedir = comprobar
+        return copia
 
     def pedir(self, ruta: str, params: Mapping[str, int | str]) -> dict[str, Any]:
         """Datos de cada token conocido, por dirección.
@@ -68,6 +79,7 @@ class ClienteDefiLlama:
         for intento in range(self.reintentos + 1):
             if intento:
                 self.espera(2.0 ** (intento - 1))
+            self.antes_de_pedir()
             try:
                 r = self.http.get(ruta, params=dict(params))
             except httpx.HTTPError as e:

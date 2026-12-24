@@ -28,10 +28,7 @@ def main() -> None:
     args = opciones.parse_args()
     config.iniciar_log()
     ingesta = Ingesta(
-        config.variable("DATABASE_URL"),
-        fuentes.nodos_de_eventos(),
-        fuentes.nodo(),
-        nodo_foto=fuentes.nodo_con_prisa,
+        config.variable("DATABASE_URL"), fuentes.nodos_de_eventos(), fuentes.nodo_con_prisa
     )
     if args.una_vez:
         ingesta.vuelta()

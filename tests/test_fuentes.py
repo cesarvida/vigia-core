@@ -23,16 +23,16 @@ def test_el_nodo_con_prisa_se_rinde_antes_y_recuerda_quien_contesta(
     assert pedidos == [(nodos, {"timeout": 10, "reintentos": 2, "recordar": True})]
 
 
-def test_la_ingesta_hace_las_fotos_con_el_nodo_con_prisa(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_la_ingesta_lee_con_el_nodo_con_prisa(monkeypatch: pytest.MonkeyPatch) -> None:
     especificacion = importlib.util.spec_from_file_location("guion_ingesta", GUION)
     assert especificacion and especificacion.loader
     guion = importlib.util.module_from_spec(especificacion)
     especificacion.loader.exec_module(guion)
-    creadas: list[dict[str, object]] = []
+    creadas: list[tuple[object, ...]] = []
 
     class IngestaFalsa:
-        def __init__(self, *_: object, **opciones: object) -> None:
-            creadas.append(opciones)
+        def __init__(self, *argumentos: object) -> None:
+            creadas.append(argumentos)
 
         def vuelta(self) -> None:
             pass
@@ -40,8 +40,7 @@ def test_la_ingesta_hace_las_fotos_con_el_nodo_con_prisa(monkeypatch: pytest.Mon
     monkeypatch.setattr(guion, "Ingesta", IngestaFalsa)
     monkeypatch.setattr(config, "iniciar_log", lambda: None)
     monkeypatch.setattr(config, "variable", lambda _: "postgresql://")
-    monkeypatch.setattr(fuentes, "nodo", lambda: None)
     monkeypatch.setattr(fuentes, "nodos_de_eventos", lambda: None)
     monkeypatch.setattr(sys, "argv", ["ingesta.py", "--una-vez"])
     guion.main()
-    assert creadas == [{"nodo_foto": fuentes.nodo_con_prisa}]
+    assert creadas == [("postgresql://", None, fuentes.nodo_con_prisa)]

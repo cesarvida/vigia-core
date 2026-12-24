@@ -748,15 +748,14 @@ def test_la_foto_que_hace_la_ingesta(con: Conexion) -> None:
     """Con la foto de verdad, de principio a fin: los tests de ``directo`` la cambian por otra."""
     historia(con)
 
-    def nodo_de_la_ingesta(llamadas: Sequence[Llamada]) -> list[Respuesta]:
-        raise AssertionError("la foto usa su propio nodo")
+    def nodo_de_eventos(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        raise AssertionError("la foto no usa los nodos de eventos")
 
     ingesta = directo.Ingesta(
         "",
-        getlogs.NodosDeEventos([nodo_de_la_ingesta]),
-        nodo_de_la_ingesta,
+        getlogs.NodosDeEventos([nodo_de_eventos]),
+        lambda: nodo(contratos()),
         defillama=defillama(),
-        nodo_foto=lambda: nodo(contratos()),
     )
     ingesta.definitivo, ingesta.definitivo_ts = BLOQUE_MORPHO, HORAS[BLOQUE_MORPHO]
     ingesta._fotografiar(con)

@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -291,10 +292,11 @@ def crear(
         cadena: Cadena,
         nodo: NodoFalso,
         reloj: Callable[[], float],
-        nodo_foto: Callable[[], LlamarLote] | None = None,
+        fabrica: Callable[[], LlamarLote] | None = None,
+        defillama: ClienteDefiLlama | None = None,
     ) -> directo.Ingesta:
         eventos = getlogs.NodosDeEventos([CadenaFalsa(cadena)])
-        return directo.Ingesta(url_bd, eventos, nodo, reloj, nodo_foto=nodo_foto)
+        return directo.Ingesta(url_bd, eventos, fabrica or (lambda: nodo), reloj, defillama)
 
     return nueva
 
@@ -413,17 +415,15 @@ HORA = 3_600
 @pytest.fixture
 def fotos_hechas(
     crear: Callable[..., directo.Ingesta], monkeypatch: pytest.MonkeyPatch
-) -> list[tuple[float, int]]:
-    """Cambia la foto por una pequeña y apunta (deuda mínima, reintentos de DefiLlama).
+) -> list[float]:
+    """Cambia la foto por una pequeña y apunta la deuda mínima de cada una.
 
     Guarda de verdad en la tabla, que es donde ``toca`` mira qué falta.
     """
-    hechas: list[tuple[float, int]] = []
+    hechas: list[float] = []
 
-    def tomar(
-        con: Conexion, llamar: LlamarLote, minimo_usd: float, cliente: ClienteDefiLlama
-    ) -> int:
-        hechas.append((minimo_usd, cliente.reintentos))
+    def tomar(con: Conexion, llamar: LlamarLote, minimo_usd: float, *_: object) -> int:
+        hechas.append(minimo_usd)
         [r] = llamar([("eth_getBlockByNumber", ["finalized", False])])
         bloque, ts = int(r["result"]["number"], 16), int(r["result"]["timestamp"], 16)
         deudas = [500.0] if minimo_usd else [500.0, 5.0]  # la completa lleva además las pequeñas
@@ -448,7 +448,7 @@ def fotos_hechas(
 
 def test_la_ingesta_hace_una_foto_por_hora_y_la_primera_del_dia_de_todas(
     crear: Callable[..., directo.Ingesta],
-    fotos_hechas: list[tuple[float, int]],
+    fotos_hechas: list[float],
     con_confirmada: Conexion,
 ) -> None:
     nodo, ahora = NodoFalso(), [0.0]
@@ -458,14 +458,13 @@ def test_la_ingesta_hace_una_foto_por_hora_y_la_primera_del_dia_de_todas(
         nodo.definitivo, nodo.ts = bloque, DIA + desde_las_cero
         ingesta.vuelta()
         ahora[0] += directo.CADA_DEFINITIVO  # en la siguiente se vuelve a preguntar el bloque
-    # Pocos reintentos de DefiLlama: mientras se la espera no entran eventos
-    assert fotos_hechas == [(0.0, 2), (100.0, 2), (0.0, 2)]
+    assert fotos_hechas == [0.0, 100.0, 0.0]
     assert progreso.leer(con_confirmada, progreso.FOTOS) == 4
     assert con_confirmada.execute("SELECT count(*) FROM positions_snapshot").fetchone() == (5,)
 
 
 def test_reiniciar_la_ingesta_no_repite_la_foto_de_la_hora(
-    crear: Callable[..., directo.Ingesta], fotos_hechas: list[tuple[float, int]]
+    crear: Callable[..., directo.Ingesta], fotos_hechas: list[float]
 ) -> None:
     nodo = NodoFalso()
     crear([[], []], nodo, lambda: 0.0).vuelta()
@@ -548,7 +547,7 @@ def test_la_foto_va_despues_de_sumar_los_saldos_y_revisar_los_mercados(
 
 def test_si_fallan_los_contratos_la_hora_no_avanza_sin_su_bloque(
     crear: Callable[..., directo.Ingesta],
-    fotos_hechas: list[tuple[float, int]],
+    fotos_hechas: list[float],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     falla = [False]
@@ -577,7 +576,7 @@ def test_si_fallan_los_contratos_la_hora_no_avanza_sin_su_bloque(
 
 def test_una_segunda_ingesta_no_hace_fotos(
     crear: Callable[..., directo.Ingesta],
-    fotos_hechas: list[tuple[float, int]],
+    fotos_hechas: list[float],
     con_confirmada: Conexion,
 ) -> None:
     ingesta = crear([[], []], NodoFalso(), lambda: 0.0)
@@ -609,7 +608,7 @@ def test_solo_un_fallo_no_previsto_deja_la_traza(
 
 def test_reiniciar_no_mueve_el_progreso_de_las_fotos(
     crear: Callable[..., directo.Ingesta],
-    fotos_hechas: list[tuple[float, int]],
+    fotos_hechas: list[float],
     con_confirmada: Conexion,
 ) -> None:
     nodo = NodoFalso()
@@ -633,6 +632,15 @@ def test_si_falla_la_consulta_de_que_foto_toca_la_vuelta_no_falla(
     assert progreso.FOTOS in {e.proceso for e in progreso.estados(con_confirmada)}  # y se vigila
 
 
+def con_contratos_lentos(nodo: NodoFalso, lento: LlamarLote) -> Callable[[], LlamarLote]:
+    """Da el bloque definitivo como ``nodo``, pero las lecturas de contratos van a ``lento``."""
+
+    def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        return (lento if llamadas[0][0] == "eth_call" else nodo)(llamadas)
+
+    return lambda: llamar
+
+
 def test_una_foto_que_tarda_demasiado_se_deja(
     crear: Callable[..., directo.Ingesta],
     monkeypatch: pytest.MonkeyPatch,
@@ -651,10 +659,98 @@ def test_una_foto_que_tarda_demasiado_se_deja(
             llamar([("eth_call", [])])
         return 0
 
-    ingesta = crear([[], []], NodoFalso(), lambda: ahora[0], lambda: nodo_lento)
+    nodo = NodoFalso()
+    ingesta = crear([[], []], nodo, lambda: ahora[0], con_contratos_lentos(nodo, nodo_lento))
     monkeypatch.setattr("vigia.indexer.fotografiar.tomar", tomar)
     ingesta.vuelta()
-    assert pedidas == [0, 100, 200, 300]  # pasados PLAZO_FOTO no empieza ninguna más
+    assert pedidas == [0, 100, 200, 300]  # pasado el plazo no empieza ninguna más
+    assert "más de 5 min" in caplog.text
+
+
+@pytest.mark.parametrize("lectura", ["contratos", "reglas", "emodes", "mercados"])
+def test_ninguna_lectura_retiene_los_eventos_mas_de_su_plazo(
+    crear: Callable[..., directo.Ingesta],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    lectura: str,
+) -> None:
+    """Con el nodo respondiendo mal, cada una podría reintentar durante horas."""
+    pedidas, ahora, lenta = [], [0.0], [False]
+
+    def nodo_lento(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        pedidas.append(ahora[0])
+        ahora[0] += 100
+        return [{"result": "0x"}]
+
+    def leer(llamar: LlamarLote, resultado: object, veces: int = 20) -> object:
+        for _vez in range(veces if lenta[0] else 0):
+            llamar([("eth_call", [])])
+        return resultado
+
+    nodo, cadena = NodoFalso(), [[], [11]]
+    ingesta = crear(cadena, nodo, lambda: ahora[0], con_contratos_lentos(nodo, nodo_lento))
+    if lectura == "contratos":
+        protocolo = SimpleNamespace(filtro=lambda llamar: leer(llamar, FILTRO))
+        monkeypatch.setattr(directo, "PROTOCOLOS", {"morpho": protocolo, "aave": protocolo})
+    elif lectura == "reglas":
+        monkeypatch.setattr(
+            "vigia.indexer.aave_reservas.leer_reservas", lambda llamar, _: leer(llamar, [])
+        )
+    elif lectura == "emodes":  # las reservas gastan parte del plazo y los e-Modes, el resto
+        monkeypatch.setattr(
+            "vigia.indexer.aave_reservas.leer_reservas", lambda llamar, _: leer(llamar, [], 2)
+        )
+        monkeypatch.setattr(
+            "vigia.indexer.aave_reservas.leer_emodes", lambda llamar, _: leer(llamar, [])
+        )
+    else:
+        monkeypatch.setattr(
+            "vigia.indexer.fiabilidad.revisar", lambda _con, llamar, _cliente: leer(llamar, [])
+        )
+    ingesta.vuelta()
+    cortada = {"reglas": progreso.REGLAS, "emodes": progreso.REGLAS, "mercados": progreso.REVISION}
+    if lectura in cortada:
+        progreso.borrar(con_confirmada, cortada[lectura])
+    lenta[0], ahora[0] = True, directo.CADA_REVISION  # ya toca repetir las tres lecturas
+    cadena.append([21])
+    ingesta.vuelta()
+    assert pedidas == [directo.CADA_REVISION + s for s in (0, 100, 200, 300)]
+    assert "más de 5 min" in caplog.text
+    assert guardados(con_confirmada) == esperados(cadena, definitivo=1)
+    if lectura in cortada:  # una lectura a medias no cuenta como hecha
+        assert progreso.leer(con_confirmada, cortada[lectura]) == progreso.SIN_EMPEZAR
+
+
+@pytest.mark.parametrize("lectura", ["foto", "mercados"])
+def test_defillama_lento_tambien_se_corta_en_el_plazo(
+    crear: Callable[..., directo.Ingesta],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    lectura: str,
+) -> None:
+    """La revisión de mercados le hace unas 40 peticiones seguidas: lenta, pasaría de media hora."""
+    pedidas, ahora = [], [0.0]
+
+    def responder(_: httpx.Request) -> httpx.Response:
+        pedidas.append(ahora[0])
+        ahora[0] += 100
+        return httpx.Response(200, json={"coins": {}})
+
+    def insiste(cliente: ClienteDefiLlama) -> list[object]:
+        for _vez in range(20):
+            cliente.pedir("/prices/current/x", {})
+        return []
+
+    if lectura == "foto":
+        monkeypatch.setattr(
+            "vigia.indexer.fotografiar.tomar", lambda _con, _llamar, _minimo, c: insiste(c)
+        )
+    else:
+        monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", lambda _con, _llamar, c: insiste(c))
+    cliente = ClienteDefiLlama(transport=httpx.MockTransport(responder))
+    crear([[], []], NodoFalso(), lambda: ahora[0], defillama=cliente).vuelta()
+    assert pedidas == [0, 100, 200, 300]
     assert "más de 5 min" in caplog.text
 
 
@@ -696,25 +792,35 @@ def test_una_llamada_que_acaba_pasado_el_plazo_no_tira_la_foto(
             llamar([("eth_call", [])])
         return 0
 
-    ingesta = crear([[], []], NodoFalso(), lambda: ahora[0], lambda: nodo_lento)
+    nodo = NodoFalso()
+    ingesta = crear([[], []], nodo, lambda: ahora[0], con_contratos_lentos(nodo, nodo_lento))
     monkeypatch.setattr("vigia.indexer.fotografiar.tomar", tomar)
     ingesta.vuelta()
     assert progreso.leer(con_confirmada, progreso.FOTOS) == 1
 
 
-def test_cada_foto_pide_un_nodo_nuevo(
-    crear: Callable[..., directo.Ingesta], fotos_hechas: list[tuple[float, int]]
+def test_cada_lectura_pide_un_nodo_nuevo(
+    crear: Callable[..., directo.Ingesta], fotos_hechas: list[float]
 ) -> None:
     """Así, tras un fallo del principal, la siguiente vuelve a probarlo."""
     nodo, ahora, pedidos = NodoFalso(), [0.0], []
 
-    def nodo_foto() -> LlamarLote:
-        pedidos.append(nodo.ts)
+    def fabrica() -> LlamarLote:
+        pedidos.append(ahora[0])
         return nodo
 
-    ingesta = crear([[], [], []], nodo, lambda: ahora[0], nodo_foto)
+    ingesta = crear([[], [], []], nodo, lambda: ahora[0], fabrica)
     ingesta.vuelta()
+    assert pedidos == [0] * 4  # bloque definitivo, reglas, revisión de mercados y foto
     nodo.definitivo, nodo.ts = 2, HORA
     ahora[0] += directo.CADA_DEFINITIVO
     ingesta.vuelta()
-    assert pedidos == [1, HORA]
+    assert pedidos == [0] * 4 + [directo.CADA_DEFINITIVO] * 2  # bloque definitivo y foto
+
+
+def test_la_ingesta_usa_defillama_con_sus_reintentos() -> None:
+    """La revisión de mercados hace 40 peticiones seguidas: con menos reintentos, un «demasiadas
+    peticiones» la tumbaría. Lo que tarda lo limita el plazo, no los reintentos."""
+    nodo = NodoFalso()
+    ingesta = directo.Ingesta("", getlogs.NodosDeEventos([nodo]), lambda: nodo)
+    assert ingesta.defillama.reintentos == 5

@@ -16,7 +16,12 @@ ha llegado. Si el programa se corta, al arrancar sigue por ahí.
 
 Al final de cada vuelta, si el bloque definitivo ha entrado en una hora nueva, se hace una foto del
 factor de salud (ver ``fotografiar``). Tarda menos de un minuto; los eventos que llegan mientras
-tanto entran en la vuelta siguiente. Si el nodo responde mal, a los ``PLAZO_FOTO`` se deja.
+tanto entran en la vuelta siguiente.
+
+Los eventos se leen de nodos propios. Todo lo demás que se pide fuera (el bloque definitivo y los
+contratos, las reglas de Aave, la revisión de mercados y las fotos) hace esperar a los eventos: por
+eso cada lectura usa un nodo nuevo, de los que se rinden pronto, y tiene un plazo
+(``PLAZO_LECTURA``) para sus peticiones al nodo y a DefiLlama.
 """
 
 import logging
@@ -82,10 +87,11 @@ REINTENTO_FOTO = 5 * 60
 Cada intento gasta unas 1.300 unidades de Alchemy: así, un día entero fallando gasta unas 35.000.
 """
 
-PLAZO_FOTO = 5 * 60
-"""Segundos. Una foto tarda menos de medio minuto. Con el nodo respondiendo mal, los reintentos
-podrían alargarla casi una hora sin que entraran eventos: pasado este plazo no empieza ninguna
-llamada más y se deja para luego.
+PLAZO_LECTURA = 5 * 60
+"""Segundos. Cada lectura, foto incluida, tarda normalmente menos de un minuto. Con el nodo o
+DefiLlama respondiendo mal, los reintentos podrían alargarla horas sin que entraran eventos: pasado
+este plazo no empieza ninguna llamada más al nodo ni ninguna petición a DefiLlama, y se deja para
+luego. La llamada al nodo que ya esté en marcha termina antes sus lotes y reintentos.
 """
 
 
@@ -127,13 +133,22 @@ def actualizar(
     return max(ultimo, bloque - 1), leidos
 
 
-def _con_plazo(llamar: LlamarLote, reloj: Callable[[], float], segundos: float) -> LlamarLote:
-    """``llamar``, pero sin empezar ninguna llamada pasados ``segundos`` desde ahora."""
+def _plazo(reloj: Callable[[], float], segundos: float) -> Callable[[], None]:
+    """Una comprobación que falla pasados ``segundos`` desde ahora."""
     limite = reloj() + segundos
 
-    def llamar_a_tiempo(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+    def comprobar() -> None:
         if reloj() > limite:
-            raise RuntimeError(f"La foto lleva más de {segundos / 60:.0f} min: se deja para luego")
+            raise RuntimeError(f"Lleva más de {segundos / 60:.0f} min: se deja para luego")
+
+    return comprobar
+
+
+def _con_plazo(llamar: LlamarLote, comprobar: Callable[[], None]) -> LlamarLote:
+    """``llamar``, pero sin empezar ninguna llamada si ``comprobar`` falla."""
+
+    def llamar_a_tiempo(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        comprobar()
         return llamar(llamadas)
 
     return llamar_a_tiempo
@@ -146,20 +161,19 @@ class Ingesta:
         self,
         url_bd: str,
         nodos: NodosDeEventos,
-        llamar: LlamarLote,
+        nodo: Callable[[], LlamarLote],
         reloj: Callable[[], float] = time.monotonic,
         defillama: ClienteDefiLlama | None = None,
-        nodo_foto: Callable[[], LlamarLote] | None = None,
     ) -> None:
         self.url_bd = url_bd
         self.nodos = nodos
-        self.llamar = llamar
-        # Uno nuevo para cada foto, mejor de los que se rinden pronto (``fuentes.nodo_con_prisa``):
-        # mientras la foto reintenta no entran eventos
-        self.nodo_foto = nodo_foto or (lambda: llamar)
+        # Da un nodo para cada lectura que no sea de eventos. Mejor de los que se rinden pronto
+        # (``fuentes.nodo_con_prisa``): mientras uno reintenta no entran eventos
+        self.nodo = nodo
         self.reloj = reloj
-        # Con pocos reintentos: mientras se espera a DefiLlama no entran eventos
-        self.defillama = defillama or ClienteDefiLlama(reintentos=2)
+        # Con sus reintentos de siempre, para aguantar un «demasiadas peticiones» en las 40 seguidas
+        # de la revisión de mercados. Lo que dura lo limita el plazo de cada lectura
+        self.defillama = defillama or ClienteDefiLlama()
         self.definitivo = -1
         self.definitivo_ts = 0  # la hora Unix de ese bloque
         self.filtro: dict[tuple[str, ...], Sequence[str]] = {}
@@ -202,8 +216,8 @@ class Ingesta:
             progreso.vigilar(con, progreso.FOTOS)
             minimo = fotografiar.toca(con, self.definitivo_ts)
             if minimo is not None:
-                llamar = _con_plazo(self.nodo_foto(), self.reloj, PLAZO_FOTO)
-                fotografiar.tomar(con, llamar, minimo, self.defillama)
+                llamar, defillama = self._lectura()
+                fotografiar.tomar(con, llamar, minimo, defillama)
                 progreso.anotar(con, progreso.FOTOS, self.definitivo)
         except Exception as e:  # sea lo que sea, los eventos tienen que seguir entrando
             self._fotos_fallidas += 1
@@ -230,10 +244,19 @@ class Ingesta:
             segundos *= REINTENTO
         self._proxima_vez[nombre] = self.reloj() + segundos
 
+    def _lectura(self) -> tuple[LlamarLote, ClienteDefiLlama]:
+        """El nodo y DefiLlama para una lectura, con un plazo común.
+
+        El nodo es nuevo cada vez, para volver a probar el principal.
+        """
+        comprobar = _plazo(self.reloj, PLAZO_LECTURA)
+        return _con_plazo(self.nodo(), comprobar), self.defillama.con_plazo(comprobar)
+
     def _leer_definitivo(self) -> None:
-        definitivo, ts = bloques.ultimo_definitivo(self.llamar)
+        llamar, _ = self._lectura()
+        definitivo, ts = bloques.ultimo_definitivo(llamar)
         # Los contratos, después del bloque: así no falta ninguno de los que existían entonces.
-        filtros = [p.filtro(self.llamar) for p in PROTOCOLOS.values()]
+        filtros = [p.filtro(llamar) for p in PROTOCOLOS.values()]
         filtro = {contratos: t for f in filtros for contratos, t in f.items()}
         if self.filtro and filtro != self.filtro:
             # Hay contratos nuevos, como el aToken de un activo nuevo de Aave: sus reglas se leen
@@ -243,9 +266,10 @@ class Ingesta:
         self.definitivo, self.definitivo_ts = definitivo, ts
 
     def _leer_reglas(self, con: Conexion) -> None:
-        bloque, ts = bloques.ultimo_definitivo(self.llamar)
-        reservas = aave_reservas.leer_reservas(self.llamar, bloque)
-        emodes = aave_reservas.leer_emodes(self.llamar, bloque)
+        llamar, _ = self._lectura()
+        bloque, ts = bloques.ultimo_definitivo(llamar)
+        reservas = aave_reservas.leer_reservas(llamar, bloque)
+        emodes = aave_reservas.leer_emodes(llamar, bloque)
         cambios = aave_reservas.guardar(con, reservas, bloque, ts)
         cambios += aave_reservas.guardar(con, emodes, bloque, ts)
         progreso.anotar(con, progreso.REGLAS, bloque)
@@ -253,6 +277,6 @@ class Ingesta:
             log.info("Aave ha cambiado %s reglas de riesgo", cambios)
 
     def _revisar_mercados(self, con: Conexion) -> None:
-        estados = Counter(m.estado for m in fiabilidad.revisar(con, self.llamar))
+        estados = Counter(m.estado for m in fiabilidad.revisar(con, *self._lectura()))
         progreso.anotar(con, progreso.REVISION, progreso.leer(con, morpho_posiciones.ESTADO))
         log.info("Mercados de Morpho: %s", ", ".join(f"{n} {e}" for e, n in estados.items()))

@@ -122,6 +122,23 @@ def test_se_rinde_si_no_contesta() -> None:
     assert len(esperas) == 5
 
 
+def test_con_plazo_se_comprueba_antes_de_cada_intento() -> None:
+    pedidas: list[str] = []
+    comprobadas: list[tuple[int, int]] = []
+    cliente, esperas = servidor(pedidas, [httpx.Response(429)] * 4)
+
+    def comprobar() -> None:
+        # Peticiones y esperas hechas: se mira después de esperar, justo antes de pedir
+        comprobadas.append((len(pedidas), len(esperas)))
+        if len(comprobadas) > 2:
+            raise RuntimeError("se acabó el plazo")
+
+    with pytest.raises(RuntimeError, match="plazo"):
+        precios.precios_actuales([USDC], cliente=cliente.con_plazo(comprobar))
+    assert (comprobadas, len(pedidas)) == ([(0, 0), (1, 1), (2, 2)], 2)
+    assert precios.precios_actuales([USDC], cliente=cliente)  # el original sigue sin plazo
+
+
 def test_ninguna_peticion_pasa_de_500_datos() -> None:
     """DefiLlama responde 400 si tokens x días > 500: con 63 días caben 7 tokens."""
     pedidas: list[str] = []
