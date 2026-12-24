@@ -67,11 +67,13 @@ def cliente_rpc(
     pausa_base: float = 1.0,
     espera: Callable[[float], None] = time.sleep,
     transport: httpx.BaseTransport | None = None,
+    recordar: bool = False,
 ) -> LlamarLote:
     """Devuelve una función que ejecuta llamadas en lotes y las responde en el mismo orden.
 
     ``nodos`` son las URL de los nodos, por orden de preferencia: a uno se le pregunta solo lo que
-    no hayan podido responder los anteriores, tras todos sus reintentos.
+    no hayan podido responder los anteriores, tras todos sus reintentos. Con ``recordar``, el que
+    responde pasa a ser el primero: así, con uno caído, no se le vuelve a esperar en cada llamada.
     ``espera`` y ``transport`` solo se cambian en los tests, para no dormir ni usar la red.
     """
     urls = [nodos] if isinstance(nodos, str) else list(nodos)
@@ -119,6 +121,9 @@ def cliente_rpc(
                 for url in urls:
                     fallo = preguntar(cliente, url, ids, llamadas, respuestas)
                     if not fallo:
+                        if recordar:
+                            urls.remove(url)
+                            urls.insert(0, url)
                         break
                     fallos.append(fallo)
                 else:

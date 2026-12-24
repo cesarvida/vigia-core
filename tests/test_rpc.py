@@ -116,3 +116,33 @@ def test_la_clave_no_sale_en_los_errores(codigo: int) -> None:
         llamar([("eco", ["a"])])
     assert "CLAVE-SECRETA" not in str(e.value)
     assert e.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    ("recordar", "despues"),
+    [(True, ["respaldo"]), (False, ["principal", "principal", "respaldo"])],
+)
+def test_recordando_empieza_por_el_nodo_que_contesta(recordar: bool, despues: list[str]) -> None:
+    """Con el principal caído, no se le vuelve a esperar en cada llamada."""
+    preguntados: list[str] = []
+    caidos = {"principal"}
+
+    def responder(peticion: httpx.Request) -> httpx.Response:
+        preguntados.append(peticion.url.host)
+        if peticion.url.host in caidos:
+            raise httpx.ConnectTimeout("no contesta")
+        return eco(peticion)
+
+    nodos = ("https://principal", "https://respaldo")
+    llamar, _ = cliente(responder, *nodos, reintentos=1, recordar=recordar)
+    llamar([("eco", ["a"])])
+    assert preguntados == ["principal", "principal", "respaldo"]
+    preguntados.clear()
+    llamar([("eco", ["b"])])
+    assert preguntados == despues
+
+    caidos.symmetric_difference_update({"principal", "respaldo"})  # se cambian los papeles
+    llamar([("eco", ["c"])])
+    preguntados.clear()
+    llamar([("eco", ["d"])])
+    assert preguntados == ["principal"]

@@ -1,5 +1,8 @@
 """Hace una foto del HF de las posiciones con deuda y la guarda en ``positions_snapshot``.
 
+La ingesta en directo ya las hace sola: esto es para sacar una a mano, por ejemplo al probar un
+cambio. Una hecha a mano cuenta como la de su hora.
+
 Uso (desde la raíz de vigia-core):
     uv run --env-file .env python scripts/hacer_fotos.py [--todas]
 

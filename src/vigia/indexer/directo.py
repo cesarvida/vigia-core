@@ -13,6 +13,10 @@ eso los eventos se guardan de dos maneras:
 Los tramos definitivos se guardan de uno en uno, y toda la parte provisional, de una vez. Cada
 guardado es una sola transacción: borrar lo provisional, insertar lo nuevo y anotar hasta dónde se
 ha llegado. Si el programa se corta, al arrancar sigue por ahí.
+
+Al final de cada vuelta, si el bloque definitivo ha entrado en una hora nueva, se hace una foto del
+factor de salud (ver ``fotografiar``). Tarda menos de un minuto; los eventos que llegan mientras
+tanto entran en la vuelta siguiente. Si el nodo responde mal, a los ``PLAZO_FOTO`` se deja.
 """
 
 import logging
@@ -31,13 +35,15 @@ from vigia.indexer import (
     bloques,
     carga,
     fiabilidad,
+    fotografiar,
     mercados,
     morpho_posiciones,
 )
 from vigia.indexer.getlogs import NodosDeEventos
 from vigia.indexer.masiva import Filtro
 from vigia.indexer.protocolos import PROTOCOLOS
-from vigia.rpc import LlamarLote
+from vigia.precios import ClienteDefiLlama
+from vigia.rpc import Llamada, LlamarLote, Respuesta
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +74,18 @@ REINTENTO = 1 / 24
 """Si una lectura falla, se espera esta parte de lo normal (la revisión diaria, una hora).
 
 Con un fallo que dure, repetirlas en cada vuelta gastaría las peticiones gratuitas de todo el mes.
+"""
+
+REINTENTO_FOTO = 5 * 60
+"""Segundos hasta repetir una foto que ha fallado. Se dobla con cada fallo seguido, hasta una hora.
+
+Cada intento gasta unas 1.300 unidades de Alchemy: así, un día entero fallando gasta unas 35.000.
+"""
+
+PLAZO_FOTO = 5 * 60
+"""Segundos. Una foto tarda menos de medio minuto. Con el nodo respondiendo mal, los reintentos
+podrían alargarla casi una hora sin que entraran eventos: pasado este plazo no empieza ninguna
+llamada más y se deja para luego.
 """
 
 
@@ -109,6 +127,18 @@ def actualizar(
     return max(ultimo, bloque - 1), leidos
 
 
+def _con_plazo(llamar: LlamarLote, reloj: Callable[[], float], segundos: float) -> LlamarLote:
+    """``llamar``, pero sin empezar ninguna llamada pasados ``segundos`` desde ahora."""
+    limite = reloj() + segundos
+
+    def llamar_a_tiempo(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        if reloj() > limite:
+            raise RuntimeError(f"La foto lleva más de {segundos / 60:.0f} min: se deja para luego")
+        return llamar(llamadas)
+
+    return llamar_a_tiempo
+
+
 class Ingesta:
     """Cada ``vuelta`` trae los eventos nuevos y, de vez en cuando, lo que cambia menos."""
 
@@ -118,14 +148,25 @@ class Ingesta:
         nodos: NodosDeEventos,
         llamar: LlamarLote,
         reloj: Callable[[], float] = time.monotonic,
+        defillama: ClienteDefiLlama | None = None,
+        nodo_foto: Callable[[], LlamarLote] | None = None,
     ) -> None:
         self.url_bd = url_bd
         self.nodos = nodos
         self.llamar = llamar
+        # Uno nuevo para cada foto, mejor de los que se rinden pronto (``fuentes.nodo_con_prisa``):
+        # mientras la foto reintenta no entran eventos
+        self.nodo_foto = nodo_foto or (lambda: llamar)
         self.reloj = reloj
+        # Con pocos reintentos: mientras se espera a DefiLlama no entran eventos
+        self.defillama = defillama or ClienteDefiLlama(reintentos=2)
         self.definitivo = -1
+        self.definitivo_ts = 0  # la hora Unix de ese bloque
         self.filtro: dict[tuple[str, ...], Sequence[str]] = {}
         self._proxima_vez: dict[str, float] = {}
+        self._hora_fotografiada = -1  # la última hora que ya tiene foto
+        self._fotos_fallidas = 0  # seguidas
+        self._proxima_foto = -math.inf
 
     def vuelta(self) -> None:
         self._de_vez_en_cuando("bloque definitivo", CADA_DEFINITIVO, self._leer_definitivo)
@@ -149,6 +190,33 @@ class Ingesta:
             self._de_vez_en_cuando(
                 "mercados de fiar", CADA_REVISION, lambda: self._revisar_mercados(con)
             )
+            self._fotografiar(con)
+
+    def _fotografiar(self, con: Conexion) -> None:
+        """Hace la foto del HF si toca (ver ``fotografiar.toca``). Si falla, la ingesta sigue."""
+        hora = self.definitivo_ts // 3600
+        if hora <= self._hora_fotografiada or self.reloj() < self._proxima_foto:
+            return
+        try:
+            # Desde el primer intento: si nunca sale ninguna, el healthcheck también avisa
+            progreso.vigilar(con, progreso.FOTOS)
+            minimo = fotografiar.toca(con, self.definitivo_ts)
+            if minimo is not None:
+                llamar = _con_plazo(self.nodo_foto(), self.reloj, PLAZO_FOTO)
+                fotografiar.tomar(con, llamar, minimo, self.defillama)
+                progreso.anotar(con, progreso.FOTOS, self.definitivo)
+        except Exception as e:  # sea lo que sea, los eventos tienen que seguir entrando
+            self._fotos_fallidas += 1
+            espera = min(REINTENTO_FOTO * 2 ** (self._fotos_fallidas - 1), 60 * 60)
+            self._proxima_foto = self.reloj() + espera
+            log.warning(
+                "No se ha podido hacer la foto, se reintenta en %d min. %s",
+                *(espera // 60, e),
+                exc_info=not isinstance(e, RuntimeError),
+            )
+        else:
+            self._hora_fotografiada = hora
+            self._fotos_fallidas = 0
 
     def _de_vez_en_cuando(self, nombre: str, segundos: float, leer: Callable[[], None]) -> None:
         """Lee algo de fuera, si toca. Si falla, vale lo que se leyó la última vez."""
@@ -163,7 +231,7 @@ class Ingesta:
         self._proxima_vez[nombre] = self.reloj() + segundos
 
     def _leer_definitivo(self) -> None:
-        definitivo, _ = bloques.ultimo_definitivo(self.llamar)
+        definitivo, ts = bloques.ultimo_definitivo(self.llamar)
         # Los contratos, después del bloque: así no falta ninguno de los que existían entonces.
         filtros = [p.filtro(self.llamar) for p in PROTOCOLOS.values()]
         filtro = {contratos: t for f in filtros for contratos, t in f.items()}
@@ -172,7 +240,7 @@ class Ingesta:
             # en esta misma vuelta, antes de que sus primeros eventos sean definitivos.
             self._proxima_vez.pop("reglas de Aave", None)
         self.filtro = filtro
-        self.definitivo = definitivo
+        self.definitivo, self.definitivo_ts = definitivo, ts
 
     def _leer_reglas(self, con: Conexion) -> None:
         bloque, ts = bloques.ultimo_definitivo(self.llamar)

@@ -14,9 +14,16 @@ REGLAS = "reglas.aave"
 REVISION = "mercados.morpho"
 """Revisión de qué mercados de Morpho son de fiar."""
 
+FOTOS = "fotos.hf"
+"""Las fotos del factor de salud: una por hora. Su bloque es el de la última."""
+
 RETRASO_MAXIMO = timedelta(minutes=30)
-RETRASOS_MAXIMOS = {REGLAS: timedelta(hours=6), REVISION: timedelta(days=2)}
-"""Cuánto puede llevar un proceso sin avanzar. Estos dos no se hacen en cada vuelta."""
+RETRASOS_MAXIMOS = {
+    REGLAS: timedelta(hours=6),
+    REVISION: timedelta(days=2),
+    FOTOS: timedelta(hours=2),
+}
+"""Cuánto puede llevar un proceso sin avanzar. Estos no se hacen en cada vuelta."""
 
 
 def eventos(protocolo: str) -> str:
@@ -40,6 +47,18 @@ def anotar(con: Conexion, proceso: str, bloque: int) -> None:
         "INSERT INTO progress (chain_id, process, block) VALUES (%s, %s, %s)"
         " ON CONFLICT (chain_id, process) DO UPDATE SET block = EXCLUDED.block, updated_at = now()",
         (BASE, proceso, bloque),
+    )
+
+
+def vigilar(con: Conexion, proceso: str) -> None:
+    """Apunta un proceso que aún no ha avanzado, para que ``estados`` avise si no llega a hacerlo.
+
+    Si ya estaba, no toca nada: su plazo sigue contando desde la última vez que avanzó.
+    """
+    con.execute(
+        "INSERT INTO progress (chain_id, process, block) VALUES (%s, %s, %s)"
+        " ON CONFLICT (chain_id, process) DO NOTHING",
+        (BASE, proceso, SIN_EMPEZAR),
     )
 
 

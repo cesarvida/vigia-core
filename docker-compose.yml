@@ -47,7 +47,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # Ingesta en directo: trae los eventos nuevos cada minuto.
+  # Ingesta en directo: trae los eventos nuevos cada minuto y hace una foto del HF cada hora.
   ingesta:
     profiles: [directo]
     build: .

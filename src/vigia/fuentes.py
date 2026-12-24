@@ -13,6 +13,15 @@ def nodo() -> rpc.LlamarLote:
     return rpc.cliente_rpc(config.nodos())
 
 
+def nodo_con_prisa() -> rpc.LlamarLote:
+    """Como ``nodo``, para lo que hace esperar a la ingesta de eventos.
+
+    Se rinde antes y, si el principal no contesta, sigue con el que sí. Conviene pedir uno nuevo
+    cada vez, para volver a probar el principal.
+    """
+    return rpc.cliente_rpc(config.nodos(), timeout=10, reintentos=2, recordar=True)
+
+
 def nodos_de_eventos() -> getlogs.NodosDeEventos:
     """Nodos de los que leer los eventos nuevos, sin clave."""
     # Poca espera y un solo reintento: si uno no contesta, mejor pasar pronto al otro. No se

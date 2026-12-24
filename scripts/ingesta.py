@@ -5,6 +5,9 @@ Uso (desde la raíz de vigia-core, con el histórico ya cargado):
 
 También funciona como servicio, con reinicio automático: docker compose --profile directo up -d
 Si se para unas horas o unos días, al volver descarga lo que falte.
+
+También hace las fotos del HF: una por cada hora de la cadena, de las posiciones que deben 100 $ o
+más, y la primera de cada día, de todas. Las horas en que está parada se quedan sin foto.
 """
 
 import argparse
@@ -24,7 +27,12 @@ def main() -> None:
     opciones.add_argument("--una-vez", action="store_true", help="da una vuelta y termina")
     args = opciones.parse_args()
     config.iniciar_log()
-    ingesta = Ingesta(config.variable("DATABASE_URL"), fuentes.nodos_de_eventos(), fuentes.nodo())
+    ingesta = Ingesta(
+        config.variable("DATABASE_URL"),
+        fuentes.nodos_de_eventos(),
+        fuentes.nodo(),
+        nodo_foto=fuentes.nodo_con_prisa,
+    )
     if args.una_vez:
         ingesta.vuelta()
         return

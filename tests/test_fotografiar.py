@@ -17,7 +17,7 @@ from psycopg import errors
 
 from vigia import bd, progreso, tokens
 from vigia.bd import Conexion
-from vigia.indexer import aave, abi, fotografiar, morpho
+from vigia.indexer import aave, abi, directo, fotografiar, getlogs, morpho
 from vigia.indexer import aave_posiciones as AP
 from vigia.indexer import morpho_posiciones as MP
 from vigia.precios import ClienteDefiLlama
@@ -679,3 +679,86 @@ def test_tomar_avisa_si_la_ingesta_esta_parada(
     assert "parada la ingesta" not in caplog.text
     fotografiar.tomar(con, llamar, cliente=defillama(), ahora=lambda: hace_una_hora + 60)
     assert "hace 61 min: ¿está parada la ingesta?" in caplog.text
+
+
+# ------------------------------------------------------------------------------- qué foto toca
+
+DIA = T - T % 86_400  # las 00:00 UTC de un día
+HORA = 3_600
+
+
+def guardada(con: Conexion, ts: int, *deudas_usd: float | None) -> None:
+    """Una foto a la hora ``ts`` con una posición por cada deuda en dólares."""
+    fotografiar.guardar(
+        con,
+        [
+            fotografiar.Foto(
+                "aave", POOL, f"0x{n:040x}", 1, ts, fotos.Cifras(None, None, None, usd, 2.0)
+            )
+            for n, usd in enumerate(deudas_usd)
+        ],
+    )
+
+
+def test_sin_ninguna_foto_toca_una_de_todas(con: Conexion) -> None:
+    assert fotografiar.toca(con, DIA + 5 * HORA) == 0.0
+
+
+def test_una_por_hora_y_la_primera_de_cada_dia_de_todas(con: Conexion) -> None:
+    guardada(con, DIA + HORA, 500.0, 5.0)  # completa: lleva una deuda de menos de 100 $
+    assert fotografiar.toca(con, DIA + HORA) is None
+    assert fotografiar.toca(con, DIA + 2 * HORA - 1) is None  # sigue siendo la misma hora
+    assert fotografiar.toca(con, DIA + 2 * HORA) == fotografiar.MINIMO_CADA_HORA
+    assert fotografiar.toca(con, DIA + 24 * HORA - 1) == fotografiar.MINIMO_CADA_HORA
+    assert fotografiar.toca(con, DIA + 24 * HORA) == 0.0  # día nuevo: la de ayer no cuenta
+
+
+@pytest.mark.parametrize("deudas", [(500.0,), (100.0,), (500.0, None)])
+def test_sin_la_foto_completa_del_dia_la_siguiente_es_de_todas(
+    con: Conexion, deudas: tuple[float | None, ...]
+) -> None:
+    """Ni una foto parcial ni una deuda sin dólares cuentan como la completa."""
+    guardada(con, DIA + HORA, *deudas)
+    assert fotografiar.toca(con, DIA + 2 * HORA) == 0.0
+
+
+def test_una_foto_de_datos_mas_nuevos_tambien_cuenta(con: Conexion) -> None:
+    """Una hecha a mano puede ir por delante del bloque que conoce la ingesta."""
+    guardada(con, DIA + 3 * HORA, 500.0)
+    assert fotografiar.toca(con, DIA + 2 * HORA) is None
+
+
+def test_la_hora_es_la_del_reloj_y_no_los_ultimos_60_minutos(con: Conexion) -> None:
+    guardada(con, DIA + HORA + 3_000, 500.0, 5.0)  # a las 01:50
+    assert fotografiar.toca(con, DIA + 2 * HORA) == fotografiar.MINIMO_CADA_HORA
+
+
+def test_toca_mira_la_foto_mas_reciente(con: Conexion) -> None:
+    guardada(con, DIA + HORA, 500.0, 5.0)
+    guardada(con, DIA + 2 * HORA, 500.0)
+    assert fotografiar.toca(con, DIA + 2 * HORA + 60) is None
+
+
+def test_la_completa_de_las_cero_en_punto_cuenta(con: Conexion) -> None:
+    guardada(con, DIA, 500.0, 5.0)
+    assert fotografiar.toca(con, DIA + HORA) == fotografiar.MINIMO_CADA_HORA
+
+
+def test_la_foto_que_hace_la_ingesta(con: Conexion) -> None:
+    """Con la foto de verdad, de principio a fin: los tests de ``directo`` la cambian por otra."""
+    historia(con)
+
+    def nodo_de_la_ingesta(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        raise AssertionError("la foto usa su propio nodo")
+
+    ingesta = directo.Ingesta(
+        "",
+        getlogs.NodosDeEventos([nodo_de_la_ingesta]),
+        nodo_de_la_ingesta,
+        defillama=defillama(),
+        nodo_foto=lambda: nodo(contratos()),
+    )
+    ingesta.definitivo, ingesta.definitivo_ts = BLOQUE_MORPHO, HORAS[BLOQUE_MORPHO]
+    ingesta._fotografiar(con)
+    assert [fila[0] for fila in guardadas(con)] == ["0x" + ANA.hex(), "0x" + LUIS.hex()]
+    assert progreso.leer(con, progreso.FOTOS) == BLOQUE_MORPHO

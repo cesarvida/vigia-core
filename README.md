@@ -7,7 +7,7 @@
 
 Este repositorio es el núcleo abierto: el indexador de eventos y el motor de riesgo determinista. Empieza por **Morpho Blue** y **Aave V3** en la red **Base**.
 
-> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave (con sus garantías y su e-Mode), que coinciden con los contratos en todos los mercados y activos, y el factor de salud de cada posición, igual a la unidad que el de la cadena. Faltan las fotos periódicas y todo lo que viene después.
+> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave (con sus garantías y su e-Mode), que coinciden con los contratos en todos los mercados y activos, y el factor de salud de cada posición, igual a la unidad que el de la cadena. La ingesta en directo hace además una foto del HF cada hora. Falta todo lo que viene después.
 
 ## Alcance
 

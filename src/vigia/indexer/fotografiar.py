@@ -315,6 +315,25 @@ def guardar(con: Conexion, lista: Sequence[Foto]) -> int:
     return nuevas
 
 
+def toca(con: Conexion, ts: int) -> float | None:
+    """Qué foto falta cuando los saldos llegan hasta la hora Unix ``ts``.
+
+    Una por cada hora (UTC) de la cadena, de quienes deben ``MINIMO_CADA_HORA`` o más; la primera de
+    cada día, de todos (devuelve 0). None si la de esa hora ya está. Lo mira en la propia tabla: así
+    un reinicio no repite ninguna, y una foto hecha a mano también cuenta.
+    """
+    [(ultima,)] = con.execute("SELECT max(ts) FROM positions_snapshot").fetchall()
+    if ultima is not None and ultima.timestamp() // 3600 >= ts // 3600:
+        return None
+    hoy = datetime.fromtimestamp(ts - ts % 86_400, UTC)
+    # Solo las fotos completas tienen deudas por debajo del mínimo
+    completa = con.execute(
+        "SELECT 1 FROM positions_snapshot WHERE ts >= %s AND debt_usd < %s LIMIT 1",
+        (hoy, MINIMO_CADA_HORA),
+    ).fetchone()
+    return MINIMO_CADA_HORA if completa else 0.0
+
+
 def tomar(
     con: Conexion,
     llamar: LlamarLote,
