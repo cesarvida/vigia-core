@@ -3,6 +3,7 @@
 - **Estado:** aceptado
 - **Fecha:** 2026-12-09
 - **Modifica:** los puntos 3 (tiempo real) y 6 (interfaz común) del [ADR-001](0001-arquitectura-inicial.md)
+- **Modificado después:** el punto 1 lo cambia el [ADR-003](0003-eventos-con-eth-getlogs.md)
 
 ## Contexto
 

@@ -412,13 +412,11 @@ ORACULO = "0x" + "0c" * 20
 FICHAS = {ACTIVO: P.Fichas("0x" + A_TOKEN.hex(), "0x" + DEUDA_TOKEN.hex(), 0)}
 
 
-def test_lee_totales_saldos_indices_y_tesorerias() -> None:
+def test_lee_totales_indices_tesorerias_y_usuarios() -> None:
     def contratos(contrato: str, datos: str) -> str:
         respuestas = {
             ("0x" + A_TOKEN.hex(), P.TOTAL): 1_000,
             ("0x" + DEUDA_TOKEN.hex(), P.TOTAL): 300,
-            ("0x" + A_TOKEN.hex(), P.SALDO + palabra(ANA.hex())): 7,
-            ("0x" + DEUDA_TOKEN.hex(), P.SALDO + palabra(ANA.hex())): 3,
             (aave.POOL.lower(), P.INDICE_LIQUIDEZ + palabra(ACTIVO.hex())): 2 * RAY,
             (aave.POOL.lower(), P.INDICE_DEUDA + palabra(ACTIVO.hex())): 3 * RAY,
             ("0x" + A_TOKEN.hex(), P.DESTINO): int(P.TESORERIA, 16),
@@ -434,7 +432,6 @@ def test_lee_totales_saldos_indices_y_tesorerias() -> None:
 
     llamar = nodo_falso(contratos)
     assert P.leer_totales(llamar, FICHAS, 9) == {ACTIVO: (1_000, 300)}
-    assert P.leer_saldos(llamar, FICHAS, [(ACTIVO, ANA)], 9) == [(7, 3)]
     assert P.leer_indices(llamar, [ACTIVO], 9) == {ACTIVO: (2 * RAY, 3 * RAY)}
     assert P.leer_tesorerias(llamar, FICHAS, 9) == {P.TESORERIA}
     assert P.leer_usuarios(llamar, [ANA], 9) == [(0b1001, 3)]

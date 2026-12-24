@@ -59,11 +59,11 @@ uv run pre-commit install          # una vez, para revisar antes de cada commit
 
 ## Cargar los datos
 
-Necesitas dos claves gratuitas en `.env`, una de [Alchemy](https://www.alchemy.com/) y otra de [Envio HyperSync](https://docs.envio.dev/docs/HyperSync/overview), y unos 40 GB de disco. Todos los pasos se pueden cortar: al repetirlos siguen donde iban.
+Necesitas unos 40 GB de disco y, en `.env`, una clave gratuita de [Alchemy](https://www.alchemy.com/). Para descargar el histórico hace falta además un token de [Envio HyperSync](https://docs.envio.dev/docs/HyperSync/overview) (los gratuitos duran 14 días). La ingesta en directo no lo usa: pide los eventos nuevos con `eth_getLogs` a nodos públicos sin clave ([ADR-003](docs/adr/0003-eventos-con-eth-getlogs.md)). Todos los pasos se pueden cortar: al repetirlos siguen donde iban.
 
 | Paso | Comando (`uv run --env-file .env python …`) | Tarda |
 |---|---|---|
-| 1. Probar las claves | `scripts/comprobar_claves.py` | segundos |
+| 1. Probar las claves y los nodos | `scripts/comprobar_claves.py` | segundos |
 | 2. Descargar el histórico a Parquet (67 millones de eventos, 2,5 GB) | `scripts/descargar_eventos.py morpho` y `… aave` | 3 h y 5 h |
 | 3. Pasarlo a PostgreSQL (29 GB) | `scripts/cargar_eventos.py morpho` y `… aave` | 1 h |
 | 4. Seguir en directo | `scripts/ingesta.py` | no termina nunca |
@@ -105,7 +105,9 @@ src/vigia/
 ├── indexer/       eventos, mercados y posiciones de cada protocolo
 │   ├── masiva.py      descarga del histórico
 │   ├── directo.py     ingesta en directo
+│   ├── getlogs.py     eventos nuevos, con eth_getLogs
 │   └── …
+├── risk/          factor de salud
 ├── rpc.py         lectura de la blockchain (con multicall.py)
 ├── precios.py     precios en dólares (DefiLlama)
 └── migraciones.py puesta al día del esquema
@@ -118,7 +120,7 @@ docs/adr/          decisiones de arquitectura y sus motivos
 tests/
 ```
 
-Las carpetas `risk`, `api`, `mcp` y `alerts` de `src/vigia` todavía están vacías.
+Las carpetas `api`, `mcp` y `alerts` de `src/vigia` todavía están vacías.
 
 ## Licencia
 

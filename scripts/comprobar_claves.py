@@ -1,12 +1,15 @@
-"""Comprueba que ALCHEMY_API_KEY y ENVIO_API_TOKEN funcionan contra Base.
+"""Comprueba la clave de Alchemy, los nodos de eventos y, si hay token, HyperSync.
 
 Uso (desde la raíz de vigia-core):
     uv run --env-file .env python scripts/comprobar_claves.py
 
-Solo lee datos públicos de la blockchain. No imprime nunca las claves.
+La ingesta solo necesita ALCHEMY_API_KEY. ENVIO_API_TOKEN hace falta únicamente para descargar el
+histórico, así que si falta o ha caducado se avisa y ya está. Solo lee datos públicos de la
+blockchain y no imprime nunca las claves.
 """
 
 import asyncio
+import os
 import sys
 
 import hypersync
@@ -36,39 +39,50 @@ def comprobar_nodo(nombre: str, url: str) -> int:
     return int(bloque["result"], 16)
 
 
-async def comprobar_hypersync() -> int:
-    cliente = fuentes.cliente_hypersync()
+async def comprobar_hypersync(token: str) -> None:
+    """Cuenta liquidaciones recientes. Si el token no vale, lo dice sin terminar con error."""
+    # Pocos reintentos: aquí solo se quiere saber si contesta.
+    cliente = fuentes.cliente_hypersync(reintentos=1, timeout_ms=30_000)
     try:
         altura = int(await cliente.get_height())
+        print(f"{'HyperSync':<10} último bloque {altura:,}")
+        for nombre, evento in EVENTOS.items():
+            total, bloque = 0, altura - VENTANA_BLOQUES
+            while bloque < altura:
+                consulta = hypersync.Query(
+                    from_block=bloque,
+                    to_block=altura,
+                    logs=[
+                        hypersync.LogSelection(address=[evento.direccion], topics=[[evento.topic0]])
+                    ],
+                    field_selection=hypersync.FieldSelection(log=[hypersync.LogField.BLOCK_NUMBER]),
+                )
+                resp = await cliente.get(consulta)
+                total += len(resp.data.logs)
+                bloque = resp.next_block
+            print(f"{'':<10} {nombre}: {total} eventos en los últimos {VENTANA_BLOQUES:,} bloques")
     except Exception as e:  # la biblioteca no tiene excepciones propias
-        sys.exit(f"HyperSync: {str(e).replace(config.variable('ENVIO_API_TOKEN'), '***')}")
-    print(f"{'HyperSync':<10} último bloque {altura:,}")
-    for nombre, evento in EVENTOS.items():
-        total, bloque = 0, altura - VENTANA_BLOQUES
-        while bloque < altura:
-            consulta = hypersync.Query(
-                from_block=bloque,
-                to_block=altura,
-                logs=[hypersync.LogSelection(address=[evento.direccion], topics=[[evento.topic0]])],
-                field_selection=hypersync.FieldSelection(log=[hypersync.LogField.BLOCK_NUMBER]),
-            )
-            resp = await cliente.get(consulta)
-            total += len(resp.data.logs)
-            bloque = resp.next_block
-        print(f"{'':<10} {nombre}: {total} eventos en los últimos {VENTANA_BLOQUES:,} bloques")
-    return altura
+        print(f"HyperSync no responde: {str(e).replace(token, '***')}")
+        print("Solo hace falta para descargar el histórico: la ingesta no lo usa.")
 
 
 def main() -> None:
-    alchemy, respaldo = config.nodos()
+    alchemy, _ = config.nodos()
+    publicnode, tenderly = config.NODOS_DE_EVENTOS
     alturas = [
         comprobar_nodo("Alchemy", alchemy),
-        comprobar_nodo("Respaldo", respaldo),
-        asyncio.run(comprobar_hypersync()),
+        comprobar_nodo("PublicNode", publicnode),
+        comprobar_nodo("Tenderly", tenderly),
     ]
     diferencia = max(alturas) - min(alturas)
     estado = "bien" if diferencia < 100 else "alguna fuente va retrasada"
-    print(f"Diferencia entre fuentes: {diferencia} bloques ({estado})")
+    print(f"Diferencia entre nodos: {diferencia} bloques ({estado})")
+
+    token = os.environ.get("ENVIO_API_TOKEN")
+    if token:
+        asyncio.run(comprobar_hypersync(token))
+    else:
+        print("HyperSync: sin ENVIO_API_TOKEN (solo hace falta para descargar el histórico)")
 
 
 if __name__ == "__main__":

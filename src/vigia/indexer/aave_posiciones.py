@@ -44,7 +44,6 @@ ESTADO = "estado.aave"
 """Nombre, en la tabla ``progress``, del proceso que pone al día la tabla de estado."""
 
 TOTAL = abi.selector("scaledTotalSupply()")
-SALDO = abi.selector("scaledBalanceOf(address)")
 DESTINO = abi.selector("RESERVE_TREASURY_ADDRESS()")
 INDICE_LIQUIDEZ = abi.selector("getReserveNormalizedIncome(address)")
 INDICE_DEUDA = abi.selector("getReserveNormalizedVariableDebt(address)")
@@ -310,20 +309,6 @@ def leer_totales(
     lecturas = [(f, TOTAL) for a in activos for f in (tokens[a].a_token, tokens[a].deuda)]
     r = [int(x, 16) for x in multicall.leer_todas(llamar, lecturas, bloque)]
     return {a: (r[2 * i], r[2 * i + 1]) for i, a in enumerate(activos)}
-
-
-def leer_saldos(
-    llamar: LlamarLote,
-    tokens: Mapping[bytes, Fichas],
-    pares: Sequence[tuple[bytes, bytes]],
-    bloque: int,
-) -> list[tuple[int, int]]:
-    """(depositado, debido) escalados de cada (activo, dirección), según el contrato."""
-    lecturas = [
-        (f, SALDO + _argumento(d)) for a, d in pares for f in (tokens[a].a_token, tokens[a].deuda)
-    ]
-    r = [int(x, 16) for x in multicall.leer_todas(llamar, lecturas, bloque)]
-    return list(zip(r[::2], r[1::2], strict=True))
 
 
 def leer_indices(
