@@ -38,6 +38,8 @@ Los dos dan la hora de cada bloque (`blockTimestamp`) y dan error, sin contestar
 
 En 20.000 bloques (del 72.036.671 al 72.056.670), PublicNode y Tenderly dan los mismos 4.810 eventos que HyperSync dejó en la base de datos, iguales en las 10 columnas.
 
+El 24 de diciembre la ingesta recuperó así 2.345.147 bloques de Base (5,4 días): 588.539 eventos en 922 s. Después, las posiciones reconstruidas coincidieron con los contratos y unas muestras del tramo, con 5.745 eventos, fueron idénticas en Tenderly.
+
 ## Consecuencias
 
 - **A favor:** la ingesta no necesita cuenta ni clave para los eventos, y el código es síncrono y más simple.
