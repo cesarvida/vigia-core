@@ -84,7 +84,7 @@ Con un fallo que dure, repetirlas en cada vuelta gastaría las peticiones gratui
 REINTENTO_FOTO = 5 * 60
 """Segundos hasta repetir una foto que ha fallado. Se dobla con cada fallo seguido, hasta una hora.
 
-Cada intento gasta unas 1.300 unidades de Alchemy: así, un día entero fallando gasta unas 35.000.
+Cada intento gasta como mucho unas 600 unidades de Alchemy: un día entero fallando, unas 17.000.
 """
 
 PLAZO_LECTURA = 5 * 60
