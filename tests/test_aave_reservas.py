@@ -1,5 +1,6 @@
 """Tests de las reglas de riesgo de Aave."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
@@ -9,7 +10,7 @@ from vigia import tokens
 from vigia.bd import Conexion
 from vigia.indexer import aave_reservas as R
 from vigia.indexer import abi
-from vigia.rpc import LlamarLote
+from vigia.rpc import Llamada, LlamarLote, Respuesta
 
 # Mapas de bits reales del Pool de Aave V3 en Base, bloque 67.333.505.
 CBBTC = 0x100000000000000000000003E8000000FA000000009613888508296820D01FA4
@@ -113,6 +114,48 @@ def test_emodes_de_la_v3_5() -> None:
     [emode] = R.leer_emodes(pool(decimales_token=8, v3_5=True), 1)
     assert (emode.liquidation_threshold, emode.isolated, emode.ltvzero) == (8500, False, ())
     assert emode.collateral == (ACTIVO,)
+
+
+def test_cada_emode_se_lleva_lo_suyo_y_se_piden_todos_juntos() -> None:
+    """Pidiendo una categoría cada vez, con un nodo lento no se acabaría antes del plazo de la
+    ingesta. Yendo juntas, cada respuesta tiene que volver a su categoría."""
+    # La 3 no deja pedir prestado (LTV 0) pero sigue liquidando: existe porque tiene umbral
+    reglas = {3: (0, 7500, 10500), 7: (8200, 8500, 10400)}
+    mapas = {  # categoría: (aislada, garantías, prestables, con LTV cero)
+        3: (0, 1, 0, 1),
+        7: (1, 0, 1, 0),
+    }
+    funciones = (
+        "getIsEModeCategoryIsolated(uint8)",
+        "getEModeCategoryCollateralBitmap(uint8)",
+        "getEModeCategoryBorrowableBitmap(uint8)",
+        "getEModeCategoryLtvzeroBitmap(uint8)",
+    )
+
+    def responder(_contrato: str, datos: str) -> str:
+        funcion, argumento = datos[:10], int(datos[10:] or "0", 16)
+        if funcion == abi.selector("getReservesCount()"):
+            return "0x" + palabra(1)
+        if funcion == abi.selector("getReserveAddressById(uint16)"):
+            return "0x" + palabra(ACTIVO)
+        if funcion == abi.selector("getEModeCategoryCollateralConfig(uint8)"):
+            return "0x" + "".join(map(palabra, reglas.get(argumento, (0, 0, 0))))
+        if funcion == abi.selector("getEModeCategoryLabel(uint8)"):
+            return texto_abi(f"modo {argumento}")
+        [i] = [i for i, f in enumerate(funciones) if abi.selector(f) == funcion]
+        return "0x" + palabra(mapas[argumento][i])
+
+    peticiones: list[int] = []
+    nodo = nodo_falso(responder)
+
+    def contando(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        peticiones.append(len(llamadas))
+        return nodo(llamadas)
+
+    tres, siete = R.leer_emodes(contando, 1)
+    assert tres == R.EMode(3, "modo 3", 0, 7500, 10500, False, (ACTIVO,), (), (ACTIVO,))
+    assert siete == R.EMode(7, "modo 7", 8200, 8500, 10400, True, (), (ACTIVO,), ())
+    assert len(peticiones) == 5  # las que sean categorías: ids (2), reglas, textos y el resto
 
 
 def test_contrastar_con_aave() -> None:

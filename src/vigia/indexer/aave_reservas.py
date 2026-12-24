@@ -14,6 +14,7 @@ Los campos se llaman igual que en el contrato y en las columnas de las tablas ``
 from collections.abc import Sequence
 from dataclasses import astuple, dataclass, fields
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any
 
 from vigia import multicall
@@ -154,32 +155,31 @@ def leer_emodes(llamar: LlamarLote, bloque: int) -> list[EMode]:
         [_llamada("getEModeCategoryCollateralConfig(uint8)", c) for c in range(1, 256)],
         bloque,
     )
+    reglas = {c: tuple(int(p, 16) for p in palabras(config)) for c, config in enumerate(configs, 1)}
+    existen = [c for c, (_, umbral, _) in reglas.items() if umbral]  # las demás no existen
+
+    def llamadas(*funciones: str) -> list[str]:
+        return [_llamada(f"{funcion}(uint8)", c) for c in existen for funcion in funciones]
+
+    # Las de todas las categorías, juntas: pidiendo una a una, con un nodo lento la ingesta no
+    # acabaría de leerlas antes de su plazo.
+    textos = aave.leer_pool(
+        llamar,
+        llamadas(
+            "getEModeCategoryLabel",
+            "getEModeCategoryCollateralBitmap",
+            "getEModeCategoryBorrowableBitmap",
+        ),
+        bloque,
+    )
+    # Llegaron después (no están en la v3.5): sin ellas, ni aislada ni activos con LTV cero.
+    nuevas = llamadas("getIsEModeCategoryIsolated", "getEModeCategoryLtvzeroBitmap")
+    extras = multicall.leer(llamar, [(aave.POOL, datos) for datos in nuevas], bloque)
     resultado = []
-    for categoria, config in enumerate(configs, 1):
-        ltv, umbral, bonus = (int(p, 16) for p in palabras(config))
-        if not umbral:  # la categoría no existe
-            continue
-        etiqueta, *mapas = aave.leer_pool(
-            llamar,
-            [
-                _llamada(f"{funcion}(uint8)", categoria)
-                for funcion in (
-                    "getEModeCategoryLabel",
-                    "getEModeCategoryCollateralBitmap",
-                    "getEModeCategoryBorrowableBitmap",
-                )
-            ],
-            bloque,
-        )
-        # Llegaron después (no están en la v3.5): sin ellas, ni aislada ni activos con LTV cero.
-        aislado, mapa_ltv_cero = multicall.leer(
-            llamar,
-            [
-                (aave.POOL, _llamada(f"{funcion}(uint8)", categoria))
-                for funcion in ("getIsEModeCategoryIsolated", "getEModeCategoryLtvzeroBitmap")
-            ],
-            bloque,
-        )
+    for categoria, (etiqueta, *mapas), (aislado, mapa_ltv_cero) in zip(
+        existen, batched(textos, 3), batched(extras, 2), strict=True
+    ):
+        ltv, umbral, bonus = reglas[categoria]
         colateral, prestable, ltv_cero = (
             activos_del_mapa(_entero(m), por_id) for m in (*mapas, mapa_ltv_cero)
         )
