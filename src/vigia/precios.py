@@ -2,13 +2,16 @@
 
 - ``/chart/{coins}?start=…&span=…&period=1d``: un precio por día, cerca de las 00:00 UTC.
 - ``/prices/current/{coins}``: el último precio.
+- ``/batchHistorical?coins=…``: el precio más cercano a cada una de varias horas, de varios tokens.
 
-Los dos traen una «confianza» (0 a 1) que DefiLlama asigna según la calidad de sus fuentes. Los
+Todos traen una «confianza» (0 a 1) que DefiLlama asigna según la calidad de sus fuentes. Los
 tokens que no conoce simplemente no aparecen.
 
 Se pide siempre por dirección, nunca por símbolo: cualquiera puede crear un token llamado «USDC».
 """
 
+import json
+import math
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -26,6 +29,14 @@ MAX_PUNTOS = 500
 
 CONFIANZA_MINIMA = 0.8
 """Por debajo, el precio no se usa: sale de mercados con poco dinero, fáciles de manipular."""
+
+ANTIGUEDAD_MAXIMA = 3600
+"""Segundos. ``precios_en`` no da un precio más viejo."""
+MOMENTOS_PRECIO = (3000, 2400, 1800, 1200, 600, 300, 60, 0)
+"""Segundos antes de la hora pedida por los que pregunta ``precios_en``. DefiLlama da el dato más
+cercano a cada momento: preguntando solo por uno, a menudo es de después y el anterior se pierde
+(medido: en algunas horas, a más de la mitad de los tokens). Los dos de 300 y 60 evitan quedarse
+con un precio de hace 10 minutos cuando hay otro de hace uno."""
 
 ESQUEMA = {"direccion": pl.String, "dia": pl.Date, "precio": pl.Float64, "confianza": pl.Float64}
 
@@ -147,4 +158,43 @@ def precios_actuales(
         datos = cliente.pedir(f"/prices/current/{_monedas(lista[i : i + lote])}", {})
         for direccion, info in datos.items():
             precios[direccion] = Precio(float(info["price"]), float(info.get("confidence", 0.0)))
+    return precios
+
+
+def _es_numero(x: object) -> bool:
+    return isinstance(x, int | float)
+
+
+def precios_en(
+    direcciones: Iterable[str], ts: int, lote: int = 40, cliente: ClienteDefiLlama | None = None
+) -> dict[str, Precio]:
+    """Un precio reciente de cada token a la hora ``ts`` (Unix) o antes, por dirección.
+
+    Nunca uno posterior: en una foto sería usar el futuro. Tampoco uno de más de
+    ``ANTIGUEDAD_MAXIMA`` segundos antes. De lo que da DefiLlama para ``MOMENTOS_PRECIO`` se
+    queda con el último. No salen los tokens sin precio en esa ventana, y un dato mal formado o
+    que no es positivo se salta. Con 40 tokens la URL mide unos 6.800 caracteres, y DefiLlama
+    admite 9.000: si se añaden momentos, hay que rehacer la cuenta.
+    """
+    cliente = cliente or ClienteDefiLlama()
+    lista = sorted({d.lower() for d in direcciones})
+    momentos = [ts - segundos for segundos in MOMENTOS_PRECIO]
+    precios: dict[str, Precio] = {}
+    for i in range(0, len(lista), lote):
+        pregunta = {f"{CADENA}:{d}": momentos for d in lista[i : i + lote]}
+        coins = json.dumps(pregunta, separators=(",", ":"))
+        for direccion, info in cliente.pedir("/batchHistorical", {"coins": coins}).items():
+            validos = [
+                p
+                for p in info.get("prices") or []
+                if _es_numero(p.get("timestamp"))
+                and ts - ANTIGUEDAD_MAXIMA <= p["timestamp"] <= ts
+                and _es_numero(p.get("price"))
+                and math.isfinite(p["price"])
+                and p["price"] > 0
+            ]
+            if validos:
+                ultimo = max(validos, key=lambda p: p["timestamp"])
+                confianza = float(ultimo.get("confidence") or 0.0)
+                precios[direccion] = Precio(float(ultimo["price"]), confianza)
     return precios

@@ -1,3 +1,4 @@
+import json
 from collections.abc import Sequence
 from datetime import date
 
@@ -147,6 +148,102 @@ def test_precios_actuales() -> None:
         CBBTC: precios.Precio(84_000.0, 0.99),
     }
     assert len(pedidas) == 2
+
+
+def historicos(
+    puntos: dict[str, list[dict[str, object]]], pedidas: list[httpx.URL] | None = None
+) -> precios.ClienteDefiLlama:
+    """``batchHistorical`` de mentira: de cada token pedido que conoce, sus ``puntos``."""
+
+    def responder(r: httpx.Request) -> httpx.Response:
+        if pedidas is not None:
+            pedidas.append(r.url)
+        pedidos = json.loads(r.url.params["coins"])
+        monedas = {c: {"prices": puntos[c[5:]]} for c in pedidos if c[5:] in puntos}
+        return httpx.Response(200, json={"coins": monedas})
+
+    return precios.ClienteDefiLlama(transport=httpx.MockTransport(responder))
+
+
+def punto(segundos: int, price: float, confidence: float = 0.99) -> dict[str, object]:
+    return {"timestamp": T0 + segundos, "price": price, "confidence": confidence}
+
+
+def test_precios_en_una_hora() -> None:
+    """Se pregunta por varios momentos a la vez: el dato más cercano a uno puede ser de después."""
+    pedidas: list[httpx.URL] = []
+    del_usdc = [
+        punto(-1_800, 0.9),
+        punto(-700, 1.0, 0.9),
+        punto(-1_200, 0.95),
+        punto(118, 1.1, 0.3),
+    ]
+    cliente = historicos({USDC: del_usdc, CBBTC: [punto(0, 2.0)]}, pedidas)
+    mayusculas = "0x" + CBBTC[2:].upper()
+    assert precios.precios_en([mayusculas, USDC, RARO], T0, lote=2, cliente=cliente) == {
+        USDC: precios.Precio(1.0, 0.9),  # el último que no es posterior, con su confianza
+        CBBTC: precios.Precio(2.0, 0.99),
+    }
+    assert [url.path for url in pedidas] == ["/batchHistorical"] * 2
+    preguntas = [json.loads(url.params["coins"]) for url in pedidas]
+    momentos = [T0 - s for s in (3_000, 2_400, 1_800, 1_200, 600, 300, 60, 0)]
+    assert [list(p) for p in preguntas] == [[f"base:{RARO}", f"base:{USDC}"], [f"base:{CBBTC}"]]
+    assert all(m == momentos for p in preguntas for m in p.values())
+
+
+def test_ni_precios_posteriores_ni_viejos() -> None:
+    """Sin hora no valen; sin confianza, valen como poco fiables."""
+    sueltos = {"0x01": 1, "0x02": 0, "0x03": -3_600, "0x04": -3_601}
+    puntos = {token: [punto(s, 2.0)] for token, s in sueltos.items()}
+    puntos["0x05"] = [{"price": 2.0}]
+    puntos["0x06"] = [{"timestamp": T0, "price": 2.0}]
+    assert precios.precios_en(puntos, T0, cliente=historicos(puntos)) == {
+        "0x02": precios.Precio(2.0, 0.99),
+        "0x03": precios.Precio(2.0, 0.99),
+        "0x06": precios.Precio(2.0, 0.0),
+    }
+
+
+def test_un_precio_que_no_es_positivo_no_sale() -> None:
+    """``1e999`` en JSON se lee como infinito. Si el último no vale, sirve el anterior."""
+    valores = {USDC: "0", CBBTC: "-1", RARO: "1e999"}
+    cuerpo = ",".join(
+        f'"base:{d}": {{"prices": [{{"price": {p}, "timestamp": {T0}}},'
+        f' {{"price": 3, "timestamp": {T0 - 60 if d == RARO else T0 - 9_000}}}]}}'
+        for d, p in valores.items()
+    )
+    cliente = precios.ClienteDefiLlama(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(200, text=f'{{"coins": {{{cuerpo}}}}}')
+        )
+    )
+    assert precios.precios_en(valores, T0, cliente=cliente) == {RARO: precios.Precio(3.0, 0.0)}
+
+
+def test_un_dato_mal_formado_se_salta_sin_tumbar_los_demas() -> None:
+    puntos: dict[str, list[dict[str, object]]] = {
+        "0x01": [{"timestamp": None, "price": 1.0}, {"timestamp": T0, "price": None}, {"price": 1}],
+        "0x02": [{"timestamp": T0, "price": "n/a"}, punto(-60, 5.0)],
+        "0x03": [{"timestamp": T0, "price": 2.0, "confidence": None}],
+    }
+    monedas: dict[str, object] = {f"base:{d}": {"prices": p} for d, p in puntos.items()}
+    monedas["base:0x04"] = {}
+    monedas["base:0x05"] = {"prices": None}
+    cliente = precios.ClienteDefiLlama(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"coins": monedas}))
+    )
+    assert precios.precios_en(puntos, T0, cliente=cliente) == {
+        "0x02": precios.Precio(5.0, 0.99),
+        "0x03": precios.Precio(2.0, 0.0),
+    }
+
+
+def test_con_muchos_tokens_la_url_no_pasa_de_lo_que_admite_defillama() -> None:
+    pedidas: list[httpx.URL] = []
+    tokens = [f"0x{i:040x}" for i in range(120)]
+    precios.precios_en(tokens, T0, cliente=historicos({}, pedidas))
+    assert len(pedidas) == 3
+    assert max(len(str(url)) for url in pedidas) <= 9_000
 
 
 # --------------------------------------------------------------------------- valoración
