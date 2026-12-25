@@ -5,9 +5,10 @@
 # No incluye los eventos (29 GB) ni lo que sale de ellos: se vuelve a descargar y a calcular.
 # Se guardan las 14 últimas copias, una por día.
 set -eu
-cd /copias
+cd "${DIR_COPIAS:-/copias}" # otra carpeta solo la usan los tests
 
 copiar() {
+  archivo="vigia_$(date +%F).dump" # el día en que empieza, aunque acabe pasada la medianoche
   pg_dump --format=custom --file=copia.tmp \
     --exclude-table-data=public.events_raw \
     --exclude-table-data=public.ingest_files \
@@ -18,22 +19,28 @@ copiar() {
     --exclude-table-data=aave.collateral_state \
     --exclude-table-data=aave.emode_state &&
     pg_restore --list copia.tmp >/dev/null && # ¿se puede leer?
-    mv copia.tmp "vigia_$(date +%F).dump" &&
-    ls vigia_*.dump | sort -r | tail -n +15 | xargs -r rm --
+    mv copia.tmp "$archivo" &&
+    # Si no se puede borrar una antigua, la de hoy está hecha igual
+    { ls vigia_*.dump | sort -r | tail -n +15 | xargs -r rm -- ||
+      echo "$(date +%FT%T) No se han podido borrar las copias antiguas" >&2; }
 }
 
 if [ "${1:-}" != diaria ]; then
   copiar
   exit
 fi
+# Se mira cada 10 minutos si ya está la de hoy, en vez de dormir un día entero: el rato que el
+# equipo pasa suspendido no cuenta para sleep, y se saltaban días.
 while true; do
-  # Al reiniciar Docker, todo arranca a la vez: sin esperar, la primera copia fallaría.
-  until pg_isready --quiet; do sleep 5; done
-  if copiar; then
-    echo "$(date +%FT%T) Copia hecha"
-    sleep 86400
-  else
-    echo "$(date +%FT%T) LA COPIA HA FALLADO: se volverá a intentar en una hora" >&2
-    sleep 3600
+  if [ ! -f "vigia_$(date +%F).dump" ]; then
+    # Al reiniciar Docker, todo arranca a la vez: sin esperar, la primera copia fallaría.
+    until pg_isready --quiet; do sleep 5; done
+    if copiar; then
+      echo "$(date +%FT%T) Copia hecha"
+    else
+      echo "$(date +%FT%T) LA COPIA HA FALLADO: se volverá a intentar en una hora" >&2
+      sleep 3000 # con los 600 de abajo, una hora
+    fi
   fi
+  sleep 600
 done
