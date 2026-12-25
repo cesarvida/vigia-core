@@ -219,14 +219,17 @@ WHERE chain_id = %(red)s AND topic0 = %(traspaso)s AND block > %(desde)s AND blo
 """
 
 
-def _comprobar_atokens(con: Conexion, tramo: dict[str, int]) -> None:
-    """Da error si en el tramo hay traspasos de un aToken que aún no está en ``aave.reserves``.
+def comprobar_atokens(con: Conexion, desde: int, hasta: int) -> None:
+    """Da error si hay traspasos de un aToken que aún no está en ``aave.reserves``.
+
+    Mira los bloques de ``desde`` + 1 a ``hasta``.
 
     La vista solo cuenta los traspasos de los aTokens que conoce: sin esto, los de un activo nuevo
     se perderían sin que se notara, porque en los totales se anulan (lo que uno pierde, otro gana).
     """
     traspaso = bytes.fromhex(aave.ABI["BalanceTransfer"].topic0.removeprefix("0x"))
-    filas = con.execute(_ATOKENS_DESCONOCIDOS, {**tramo, "traspaso": traspaso}).fetchall()
+    params = {"red": BASE, "desde": desde, "hasta": hasta, "traspaso": traspaso}
+    filas = con.execute(_ATOKENS_DESCONOCIDOS, params).fetchall()
     if filas:
         nombres = ", ".join("0x" + bytes(a).hex() for (a,) in filas)
         raise ValueError(
@@ -252,7 +255,7 @@ def avanzar(con: Conexion, hasta: int) -> None:
         if progreso.leer(con, ESTADO) >= hasta:
             return
         tramo = _tramo(con, hasta)
-        _comprobar_atokens(con, tramo)
+        comprobar_atokens(con, tramo["desde"], tramo["hasta"])
         if tramo["desde"] == progreso.SIN_EMPEZAR:
             reiniciar(con)  # por si quedara algo de otra vez
         con.execute(_SUMAR, tramo)
@@ -279,7 +282,7 @@ def posiciones(con: Conexion, bloque: int) -> list[Posicion]:
     """Posiciones con algo depositado o debido al final de ``bloque``."""
     with bd.mismo_instante(con):
         tramo = _tramo(con, bloque)
-        _comprobar_atokens(con, tramo)
+        comprobar_atokens(con, tramo["desde"], tramo["hasta"])
         filas = con.execute(_POSICIONES, tramo).fetchall()
     lista = [Posicion(bytes(a), bytes(d), int(s), int(p), g, e) for a, d, s, p, g, e in filas]
     if any(p.depositado < 0 or p.deuda < 0 for p in lista):
