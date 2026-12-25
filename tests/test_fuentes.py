@@ -1,15 +1,12 @@
 """Tests de los servicios ya configurados: qué nodo usa cada cosa. Sin red."""
 
-import importlib.util
 import sys
-from pathlib import Path
 from typing import Any
 
 import pytest
+from ayudas import guion
 
 from vigia import config, fuentes, rpc
-
-GUION = Path(__file__).parent.parent / "scripts" / "ingesta.py"
 
 
 def test_el_nodo_con_prisa_se_rinde_antes_y_recuerda_quien_contesta(
@@ -24,10 +21,7 @@ def test_el_nodo_con_prisa_se_rinde_antes_y_recuerda_quien_contesta(
 
 
 def test_la_ingesta_lee_con_el_nodo_con_prisa(monkeypatch: pytest.MonkeyPatch) -> None:
-    especificacion = importlib.util.spec_from_file_location("guion_ingesta", GUION)
-    assert especificacion and especificacion.loader
-    guion = importlib.util.module_from_spec(especificacion)
-    especificacion.loader.exec_module(guion)
+    ingesta = guion("ingesta")
     creadas: list[tuple[object, ...]] = []
 
     class IngestaFalsa:
@@ -37,12 +31,12 @@ def test_la_ingesta_lee_con_el_nodo_con_prisa(monkeypatch: pytest.MonkeyPatch) -
         def vuelta(self) -> None:
             pass
 
-    monkeypatch.setattr(guion, "Ingesta", IngestaFalsa)
+    monkeypatch.setattr(ingesta, "Ingesta", IngestaFalsa)
     monkeypatch.setattr(config, "iniciar_log", lambda: None)
     monkeypatch.setattr(config, "variable", lambda _: "postgresql://")
     monkeypatch.setattr(fuentes, "nodos_de_eventos", lambda: None)
     monkeypatch.setattr(sys, "argv", ["ingesta.py", "--una-vez"])
-    guion.main()
+    ingesta.main()
     assert creadas == [("postgresql://", None, fuentes.nodo_con_prisa)]
 
 

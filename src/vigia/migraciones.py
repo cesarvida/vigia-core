@@ -27,6 +27,9 @@ ESQUEMAS_CON_VISTAS = ["morpho", "aave"]
 
 _CERROJO = 8453_0001  # número cualquiera: evita que dos procesos migren a la vez
 
+ESPERA_TABLAS = "30s"
+"""Lo que se espera a que otro suelte cada tabla o vista. Mientras, la ingesta está parada."""
+
 _CREAR_TABLA = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
   name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())
@@ -82,13 +85,16 @@ def migrar(con: Conexion, carpeta: Path = CARPETA, adoptar: int = 0) -> list[str
     ejecutarlas, las ``adoptar`` primeras.
 
     Si la ingesta está en marcha, espera a que acabe su vuelta: las vistas se borran y se crean de
-    nuevo, y quitárselas a mitad la haría fallar.
+    nuevo, y quitárselas a mitad la haría fallar. A quien solo esté leyendo una vista, como un
+    informe de calidad, lo espera ``ESPERA_TABLAS``: después falla sin cambiar nada, para no tener
+    parada la ingesta, y basta con repetirlo más tarde.
     """
     migraciones = _leer_migraciones(carpeta / "migrations")
     vistas = leer(carpeta / "views")
     with con.transaction():
         for cerrojo in (_CERROJO, directo.CERROJO):
             con.execute("SELECT pg_advisory_xact_lock(%s)", (cerrojo,))
+        con.execute("SELECT set_config('lock_timeout', %s, true)", (ESPERA_TABLAS,))
         con.execute(_CREAR_TABLA)
         filas = con.execute("SELECT name, checksum FROM schema_migrations").fetchall()
         aplicado: dict[str, str] = dict(filas)

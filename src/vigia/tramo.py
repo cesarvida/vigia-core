@@ -40,6 +40,10 @@ MARGEN_FOTO = timedelta(minutes=40)
 """La foto de una hora se hace cuando su primer bloque ya es definitivo, unos 20 minutos después:
 pasado este margen, tiene que estar, o la ingesta la tiene que estar recuperando."""
 
+MAXIMO_SIN_DOLARES = 0.10
+"""Lo normal es menos del 0,1 % de las posiciones. Con más de un 10 %, lo que falla son los precios,
+y las cifras en dólares de esa hora no valen."""
+
 
 class FotoHora(NamedTuple):
     """Lo que hay guardado de un protocolo en una hora de la cadena."""
@@ -93,7 +97,8 @@ def revisar_fotos(filas: Sequence[FotoHora], horas: Sequence[datetime]) -> list[
                 cambio = f"{antes:,} a {f.con_deuda:,} posiciones"
                 hallazgos.append(Hallazgo(False, f"Salto en {cual}: de {cambio}"))
             if f.sin_dolares > 50:
-                hallazgos.append(Hallazgo(False, f"{f.sin_dolares:,} sin dólares en {cual}"))
+                grave = f.sin_dolares > f.con_deuda * MAXIMO_SIN_DOLARES
+                hallazgos.append(Hallazgo(grave, f"{f.sin_dolares:,} sin dólares en {cual}"))
             antes = f.con_deuda
     # La primera foto de cada día es de todos: si falló la de las 00:00, lo es la siguiente
     for dia in sorted({h.date() for h in horas if h.hour == 0}):

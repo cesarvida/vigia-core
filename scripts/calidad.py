@@ -9,11 +9,14 @@ También funciona como servicio. Para arrancarlo o actualizarlo sin tocar la ing
 El equipo no tiene que estar siempre encendido: al volver hace, por orden, los de los días que
 falten, cuando la ingesta termina de recuperar sus fotos. Tarda de 1 a 3 minutos por día. Lo que ha
 salido se ve con scripts/informe_calidad.py.
+
+Con --una-vez sale con 1 si la base de datos no contesta o no deja apuntar algún informe.
 """
 
 import argparse
 import contextlib
 import logging
+import sys
 import time
 from datetime import UTC, datetime
 
@@ -50,9 +53,12 @@ def main() -> None:
         except Exception:  # pase lo que pase, más tarde se vuelve a intentar
             log.exception("No se ha podido hacer ni apuntar el informe")
             fallos += 1
+            quedan = False
         if quedan:
             continue
         if args.una_vez:
+            if fallos:
+                sys.exit(1)
             return
         time.sleep(min(args.cada * 2 ** max(fallos - 1, 0), ESPERA_MAXIMA))
 

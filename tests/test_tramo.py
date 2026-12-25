@@ -112,6 +112,14 @@ def test_una_foto_rara_hay_que_mirarla_pero_no_suspende(rara: FotoHora) -> None:
     assert hallazgos and not graves(hallazgos)
 
 
+def test_una_hora_sin_precios_suspende() -> None:
+    """Que no los tengan unas pocas posiciones es normal. Que falten en más de un 10 %, no."""
+    muchas = tramo.revisar_fotos(tres_horas(foto(1, sin_dolares=101)), HORAS)
+    assert graves(muchas) == ["101 sin dólares en la foto de las 25-12 01:00 (morpho)"]
+    justas = tramo.revisar_fotos(tres_horas(foto(1, sin_dolares=100)), HORAS)
+    assert justas and not graves(justas)
+
+
 def test_los_cambios_normales_no_molestan() -> None:
     normal = foto(1, minuto=10, con_deuda=1_020, sin_dolares=50)
     assert tramo.revisar_fotos(tres_horas(normal), HORAS) == []

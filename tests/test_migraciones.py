@@ -71,6 +71,28 @@ def test_espera_a_que_la_ingesta_acabe_su_vuelta(con_vacia: bd.Conexion, carpeta
         ).fetchone() == (True,)
 
 
+def test_no_tiene_parada_la_ingesta_por_una_vista_ocupada(
+    con_vacia: bd.Conexion, carpeta: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Si alguien la está leyendo, migrar se rinde, no cambia nada y suelta el cerrojo."""
+    migraciones.migrar(con_vacia, carpeta)
+    escribir(carpeta, "migrations/0002_mas.sql", "CREATE TABLE mas (x int);")
+    monkeypatch.setattr(migraciones, "ESPERA_TABLAS", "200ms")
+    con_vacia.execute("SET statement_timeout = '10s'")  # sin el límite, esperaría para siempre
+    with bd.conectar(con_vacia.info.dsn + f" password={con_vacia.info.password}") as lector:
+        with lector.transaction():
+            lector.execute("SELECT * FROM morpho.otra")
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                migraciones.migrar(con_vacia, carpeta)
+            assert lector.execute(
+                "SELECT pg_try_advisory_xact_lock(%s)", (directo.CERROJO,)
+            ).fetchone() == (True,)
+        assert columnas(con_vacia, "mas") == []
+        assert migraciones.migrar(con_vacia, carpeta)
+    # El límite es solo de la migración: la conexión se queda como estaba
+    assert con_vacia.execute("SHOW lock_timeout").fetchone() == ("0",)
+
+
 def test_una_vista_puede_cambiar_de_columnas_y_desaparecer(
     con_vacia: bd.Conexion, carpeta: Path
 ) -> None:

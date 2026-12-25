@@ -1,7 +1,10 @@
 """Piezas comunes a varios tests."""
 
+import importlib.util
 from collections.abc import Callable, Sequence
 from datetime import date
+from pathlib import Path
+from types import ModuleType
 
 from vigia import multicall
 from vigia.calidad import Dia
@@ -9,6 +12,16 @@ from vigia.rpc import Llamada, LlamarLote, Respuesta
 
 Contratos = Callable[[str, str], str | None]
 """(dirección, datos) → lo que responde el contrato (hexadecimal con 0x), o None si falla."""
+
+
+def guion(nombre: str) -> ModuleType:
+    """Un archivo de ``scripts/`` como módulo, para llamar a su ``main``."""
+    ruta = Path(__file__).parent.parent / "scripts" / f"{nombre}.py"
+    especificacion = importlib.util.spec_from_file_location(f"guion_{nombre}", ruta)
+    assert especificacion and especificacion.loader
+    modulo = importlib.util.module_from_spec(especificacion)
+    especificacion.loader.exec_module(modulo)
+    return modulo
 
 
 def palabra(valor: int | str) -> str:
