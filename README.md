@@ -93,6 +93,7 @@ Con los datos dentro:
 | Examen del factor de salud: 200 posiciones al azar, Vigía frente a la cadena | `scripts/examen_hf.py [bloque]` |
 | Cuántas posiciones con deuda hay, por tamaño y por factor de salud | `scripts/contar_posiciones.py` |
 | Qué mercados de Morpho son de fiar y cuánto deben | `scripts/revisar_mercados.py` |
+| Los 10 colaterales con más deuda de cada trimestre desde enero de 2025, incluidos los que ya no se usan (unos 10 minutos) | `scripts/colaterales.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
 
 ### Copias de seguridad

@@ -14,7 +14,7 @@ import copy
 import json
 import math
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -178,29 +178,34 @@ def _es_numero(x: object) -> bool:
 
 
 def precios_en(
-    direcciones: Iterable[str], ts: int, lote: int = 40, cliente: ClienteDefiLlama | None = None
+    direcciones: Iterable[str],
+    ts: int,
+    lote: int = 40,
+    cliente: ClienteDefiLlama | None = None,
+    antiguedad: int = ANTIGUEDAD_MAXIMA,
+    momentos: Sequence[int] = MOMENTOS_PRECIO,
 ) -> dict[str, Precio]:
     """Un precio reciente de cada token a la hora ``ts`` (Unix) o antes, por dirección.
 
-    Nunca uno posterior: en una foto sería usar el futuro. Tampoco uno de más de
-    ``ANTIGUEDAD_MAXIMA`` segundos antes. De lo que da DefiLlama para ``MOMENTOS_PRECIO`` se
-    queda con el último. No salen los tokens sin precio en esa ventana, y un dato mal formado o
+    Nunca uno posterior: en una foto sería usar el futuro. Tampoco uno de más de ``antiguedad``
+    segundos antes. De lo que da DefiLlama para ``momentos`` (segundos antes de ``ts``) se queda
+    con el último. No salen los tokens sin precio en esa ventana, y un dato mal formado o
     que no es positivo se salta. Con 40 tokens la URL mide unos 6.800 caracteres, y DefiLlama
     admite 9.000: si se añaden momentos, hay que rehacer la cuenta.
     """
     cliente = cliente or ClienteDefiLlama()
     lista = sorted({d.lower() for d in direcciones})
-    momentos = [ts - segundos for segundos in MOMENTOS_PRECIO]
+    horas = [ts - segundos for segundos in momentos]
     precios: dict[str, Precio] = {}
     for i in range(0, len(lista), lote):
-        pregunta = {f"{CADENA}:{d}": momentos for d in lista[i : i + lote]}
+        pregunta = {f"{CADENA}:{d}": horas for d in lista[i : i + lote]}
         coins = json.dumps(pregunta, separators=(",", ":"))
         for direccion, info in cliente.pedir("/batchHistorical", {"coins": coins}).items():
             validos = [
                 p
                 for p in info.get("prices") or []
                 if _es_numero(p.get("timestamp"))
-                and ts - ANTIGUEDAD_MAXIMA <= p["timestamp"] <= ts
+                and ts - antiguedad <= p["timestamp"] <= ts
                 and _es_numero(p.get("price"))
                 and math.isfinite(p["price"])
                 and p["price"] > 0

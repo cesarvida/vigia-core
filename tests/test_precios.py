@@ -221,6 +221,18 @@ def test_ni_precios_posteriores_ni_viejos() -> None:
     }
 
 
+def test_con_mas_margen_vale_el_de_la_vispera_pero_nunca_el_de_despues() -> None:
+    """El caso real de wsuperOETHb: un dato 55 minutos después y otro 11 horas antes."""
+    pedidas: list[httpx.URL] = []
+    cliente = historicos({RARO: [punto(3_300, 9.0), punto(-39_600, 2.0)]}, pedidas)
+    assert precios.precios_en([RARO], T0, cliente=cliente) == {}
+    con_margen = precios.precios_en(
+        [RARO], T0, cliente=cliente, antiguedad=39_600, momentos=(43_200, 0)
+    )
+    assert con_margen == {RARO: precios.Precio(2.0, 0.99)}
+    assert json.loads(pedidas[-1].params["coins"]) == {f"base:{RARO}": [T0 - 43_200, T0]}
+
+
 def test_un_precio_que_no_es_positivo_no_sale() -> None:
     """``1e999`` en JSON se lee como infinito. Si el último no vale, sirve el anterior."""
     valores = {USDC: "0", CBBTC: "-1", RARO: "1e999"}
