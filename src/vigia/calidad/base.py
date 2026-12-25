@@ -30,19 +30,22 @@ class Dia:
 class Control:
     """El resultado de un control.
 
-    Un fallo es que nuestros datos están mal. Un aviso, algo que conviene saber y no los estropea:
-    por ejemplo, que un oráculo se ha quedado parado.
+    - Un fallo es que nuestros datos están mal.
+    - Un aviso, algo que conviene saber y no los estropea: un oráculo que se ha quedado parado.
+    - Sin mirar se queda lo que dependía de un servicio de fuera que no ha contestado. No dice nada
+      de los datos: hay que repetirlo.
     """
 
     nombre: str
     revisados: int
     fallos: Sequence[str]
     avisos: Sequence[str] = ()
+    sin_mirar: Sequence[str] = ()
 
     @property
     def bien(self) -> bool:
-        """Sin fallos y habiendo mirado algo: no haber encontrado nada que mirar no es aprobar."""
-        return self.revisados > 0 and not self.fallos
+        """Sin fallos y habiéndolo mirado todo: no haber encontrado nada que mirar no es aprobar."""
+        return self.revisados > 0 and not self.fallos and not self.sin_mirar
 
 
 def dia(leer: bloques.LectorMarcas, fecha: date, tope: int) -> Dia:

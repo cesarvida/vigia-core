@@ -157,6 +157,6 @@ def test_si_falla_defillama(
             return bueno.pedir(ruta, params) if pedidos <= peticiones_buenas else {}
 
     control = parados(con, SeCae(), bien=False)
-    assert (control.revisados, len(control.fallos)) == (revisados, caidos)
-    assert "no ha dado ningún precio" in control.fallos[0]
+    assert (control.revisados, control.fallos, len(control.sin_mirar)) == (revisados, [], caidos)
+    assert "no ha dado ningún precio" in control.sin_mirar[0]
     assert len(control.avisos) == revisados  # el parado y el roto de Morpho

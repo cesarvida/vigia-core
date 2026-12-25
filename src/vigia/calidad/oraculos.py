@@ -57,7 +57,7 @@ def parados(
     pero no se pierde lo que ya se sepa del otro ni los demás controles del día.
     """
     marcas = [d.antes + (d.ultimo - d.antes) * i // (LECTURAS - 1) for i in range(LECTURAS)]
-    mirados, avisos, sin_precio, fallos = 0, list[str](), list[str](), list[str]()
+    mirados, avisos, sin_precio, sin_mirar = 0, list[str](), list[str](), list[str]()
     protocolos: dict[str, Callable[[], Mirados]] = {
         "Morpho": lambda: _morpho(con, llamar, d, marcas, cliente),
         "Aave": lambda: _aave(llamar, d, marcas, cliente),
@@ -66,7 +66,7 @@ def parados(
         try:
             suyos = mirar()
         except RuntimeError as e:
-            fallos.append(f"No se han podido mirar los de {protocolo}: {e}")
+            sin_mirar.append(f"No se han podido mirar los de {protocolo}: {e}")
             continue
         mirados += suyos.mirados
         avisos += suyos.avisos
@@ -74,7 +74,7 @@ def parados(
     if sin_precio:
         lista = ", ".join(sin_precio)
         avisos.append(f"Parados y sin precio de mercado con el que comparar: {lista}")
-    return Control("Oráculos parados", mirados, fallos, avisos)
+    return Control("Oráculos parados", mirados, [], avisos, sin_mirar)
 
 
 def _en_dolares(tokens: set[str], d: Dia, cliente: ClienteDefiLlama | None) -> dict[str, float]:

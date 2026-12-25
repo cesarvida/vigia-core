@@ -10,6 +10,8 @@ equipo ha estado apagado, los días pendientes se revisan al volver.
 - ``hf``: el factor de salud y la garantía de una muestra de la completa son los de los contratos.
 - ``oraculos``: avisa de los que se han quedado parados lejos del precio de mercado.
 
+``informes`` los guarda en la base de datos y sabe qué días faltan.
+
 Lo que no se ve: si un token estuviera mal valorado en dólares en toda la foto (los de Morpho salen
 de DefiLlama; el HF no depende de ellos), y un error suelto en la foto de una hora que no se
 contradiga con sus otras cifras: las cuentas con los contratos son de la foto completa.

@@ -51,7 +51,7 @@ def en_otros_nodos(
     """Los eventos del día, uno a uno, contra cada nodo de ``nodos`` (nombre → nodo).
 
     El primero es del que lee la ingesta: que esté de acuerdo dice poco, y si no contesta (guarda
-    un mes) es solo un aviso. Los demás son la segunda opinión y tienen que contestar.
+    un mes) es solo un aviso. Los demás son la segunda opinión: sin ellos, queda sin mirar.
     """
     de_la_bd = lector_bd(con, filtro)
 
@@ -73,10 +73,10 @@ def en_otros_nodos(
     with ThreadPoolExecutor(len(nodos)) as hilos:
         resultados = list(hilos.map(comparar, nodos))
     fallos = [linea for _, lineas, _ in resultados for linea in lineas]
-    fallos += [motivo for _, _, motivo in resultados[1:] if motivo]
     avisos = [motivo for _, _, motivo in resultados[:1] if motivo]
+    sin_mirar = [motivo for _, _, motivo in resultados[1:] if motivo]
     vistos = max(total for total, _, _ in resultados)
-    return Control("Eventos: los mismos en otros nodos", vistos, fallos, avisos)
+    return Control("Eventos: los mismos en otros nodos", vistos, fallos, avisos, sin_mirar)
 
 
 # Un bloque tiene una sola hora, dentro del día, y nunca anterior a la del bloque de antes

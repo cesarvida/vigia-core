@@ -6,6 +6,7 @@ import psycopg
 import pytest
 
 from vigia import bd, migraciones
+from vigia.indexer import directo
 
 
 @pytest.fixture
@@ -53,6 +54,21 @@ def test_una_migracion_nueva_rehace_las_vistas(con_vacia: bd.Conexion, carpeta: 
         "views/01_vistas.sql",
     ]
     assert con_vacia.execute("SELECT a FROM morpho.otra").fetchall() == [(1,)]
+
+
+def test_espera_a_que_la_ingesta_acabe_su_vuelta(con_vacia: bd.Conexion, carpeta: Path) -> None:
+    """Quitarle las vistas a mitad la haría fallar."""
+    con_vacia.execute("SET lock_timeout = '200ms'")
+    with bd.conectar(con_vacia.info.dsn + f" password={con_vacia.info.password}") as ingesta:
+        ingesta.execute("SELECT pg_advisory_lock(%s)", (directo.CERROJO,))
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            migraciones.migrar(con_vacia, carpeta)
+        ingesta.execute("SELECT pg_advisory_unlock(%s)", (directo.CERROJO,))
+        assert migraciones.migrar(con_vacia, carpeta)
+        # Y al acabar lo suelta
+        assert ingesta.execute(
+            "SELECT pg_try_advisory_lock(%s)", (directo.CERROJO,)
+        ).fetchone() == (True,)
 
 
 def test_una_vista_puede_cambiar_de_columnas_y_desaparecer(

@@ -18,6 +18,7 @@ from pathlib import Path
 from psycopg import sql
 
 from vigia.bd import Conexion
+from vigia.indexer import directo
 
 CARPETA = Path(__file__).resolve().parents[2] / "db"
 
@@ -79,11 +80,15 @@ def migrar(con: Conexion, carpeta: Path = CARPETA, adoptar: int = 0) -> list[str
 
     ``adoptar`` es para bases de datos anteriores a las migraciones: da por aplicadas, sin
     ejecutarlas, las ``adoptar`` primeras.
+
+    Si la ingesta está en marcha, espera a que acabe su vuelta: las vistas se borran y se crean de
+    nuevo, y quitárselas a mitad la haría fallar.
     """
     migraciones = _leer_migraciones(carpeta / "migrations")
     vistas = leer(carpeta / "views")
     with con.transaction():
-        con.execute("SELECT pg_advisory_xact_lock(%s)", (_CERROJO,))
+        for cerrojo in (_CERROJO, directo.CERROJO):
+            con.execute("SELECT pg_advisory_xact_lock(%s)", (cerrojo,))
         con.execute(_CREAR_TABLA)
         filas = con.execute("SELECT name, checksum FROM schema_migrations").fetchall()
         aplicado: dict[str, str] = dict(filas)

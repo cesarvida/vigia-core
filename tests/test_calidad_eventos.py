@@ -71,8 +71,8 @@ def test_si_un_nodo_no_contesta(con: Conexion) -> None:
 
 def test_si_no_contesta_la_segunda_opinion(con: Conexion) -> None:
     control = comparar(con, CADENA, None)
-    assert (control.revisados, len(control.fallos), len(control.avisos)) == (6, 1, 0)
-    assert "dos no ha dado los eventos" in control.fallos[0]
+    assert (control.revisados, control.bien, control.fallos, control.avisos) == (6, False, [], [])
+    assert "dos no ha dado los eventos" in control.sin_mirar[0]
 
 
 def test_se_siguen_los_dos_protocolos() -> None:

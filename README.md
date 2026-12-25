@@ -68,15 +68,17 @@ Necesitas unos 40 GB de disco y, en `.env`, una clave gratuita de [Alchemy](http
 | 3. Pasarlo a PostgreSQL (29 GB) | `scripts/cargar_eventos.py morpho` y `… aave` | 1 h |
 | 4. Seguir en directo | `scripts/ingesta.py` | no termina nunca |
 
-El paso 4 también funciona como servicio, junto con una copia de seguridad diaria:
+El paso 4 también funciona como servicio, junto con un informe de calidad de cada día y una copia de seguridad diaria:
 
 ```bash
 docker compose --profile directo up -d --build
 docker compose --profile directo ps     # ¿sale «healthy»?
-docker logs -f vigia-ingesta            # qué está haciendo
+docker logs -f vigia-ingesta            # qué está haciendo (y vigia-calidad, los informes)
 ```
 
-El equipo no tiene que estar siempre encendido: al volver, la ingesta descarga los eventos que faltan y hace, por orden, la foto de cada hora perdida (unos 10 minutos por día parado). Para las horas pasadas el nodo tiene que guardar el estado antiguo, como el de Alchemy ([ADR-004](docs/adr/0004-recuperar-las-fotos-perdidas.md)). Docker tiene que estar en marcha; `scripts/estado.py` dice por dónde va.
+`--build` vuelve a crear los servicios cuyo código haya cambiado. Para actualizar solo los informes, sin tocar la ingesta: `docker compose --profile directo up -d --build calidad`.
+
+El equipo no tiene que estar siempre encendido: al volver, la ingesta descarga los eventos que faltan y hace, por orden, la foto de cada hora perdida (unos 10 minutos por día parado). Para las horas pasadas el nodo tiene que guardar el estado antiguo, como el de Alchemy ([ADR-004](docs/adr/0004-recuperar-las-fotos-perdidas.md)). Docker tiene que estar en marcha; `scripts/estado.py` dice por dónde va. Los informes de calidad que falten se hacen después, también por orden ([ADR-005](docs/adr/0005-informes-de-calidad-diarios.md)).
 
 Con los datos dentro:
 
@@ -84,7 +86,8 @@ Con los datos dentro:
 |---|---|
 | Saber hasta dónde llegan los datos | `scripts/estado.py` |
 | Comprobar que en un tramo de horas no falta ninguna foto ni ningún evento | `scripts/comprobar_ingesta.py --desde 2026-12-26T00:00Z` |
-| Calidad de un día: nuestros eventos explican, a la unidad, lo que cambió en los contratos y son los mismos que dan otros nodos; no falta ninguna foto, sus cifras son posibles y su deuda y su HF son los de los contratos. Avisa de los oráculos parados lejos del mercado | `scripts/informe_calidad.py [2026-12-24]` |
+| Informes de calidad guardados: qué días cuadran y cuáles no | `scripts/informe_calidad.py` |
+| El de un día: nuestros eventos explican, a la unidad, lo que cambió en los contratos y son los mismos que dan otros nodos; no falta ninguna foto, sus cifras son posibles y su deuda y su HF son los de los contratos. Avisa de los oráculos parados lejos del mercado | `scripts/informe_calidad.py 2026-12-26` (con `--repetir`, lo hace otra vez) |
 | Posiciones de Morpho en un bloque, comparadas con el contrato | `scripts/posiciones_morpho.py [bloque]` |
 | Posiciones de Aave en un bloque (saldos, garantías y e-Mode), comparadas con el contrato | `scripts/posiciones_aave.py [bloque]` |
 | Examen del factor de salud: 200 posiciones al azar, Vigía frente a la cadena | `scripts/examen_hf.py [bloque]` |
@@ -112,6 +115,7 @@ src/vigia/
 │   ├── getlogs.py     eventos nuevos, con eth_getLogs
 │   └── …
 ├── risk/          factor de salud
+├── calidad/       controles de los datos, con un informe por día
 ├── rpc.py         lectura de la blockchain (con multicall.py)
 ├── precios.py     precios en dólares (DefiLlama)
 └── migraciones.py puesta al día del esquema

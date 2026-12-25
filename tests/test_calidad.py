@@ -40,6 +40,8 @@ def test_no_mirar_nada_no_es_aprobar() -> None:
     assert not Control("x", 0, []).bien
     assert Control("x", 1, []).bien
     assert not Control("x", 1, ["mal"]).bien
+    assert not Control("x", 1, [], sin_mirar=["no contesta"]).bien
+    assert Control("x", 1, [], avisos=["parado"]).bien
 
 
 @pytest.mark.parametrize(("primera", "controles"), [(24, 15), (25, 8)])

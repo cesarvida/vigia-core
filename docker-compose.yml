@@ -1,5 +1,6 @@
 # Solo la base de datos:   docker compose up -d --wait
 # Todo, sin parar nunca:   docker compose --profile directo up -d --build
+# Solo los informes, sin tocar la ingesta:   docker compose --profile directo up -d --build calidad
 # Parar:                   docker compose --profile directo down
 # El esquema se crea y se pone al día con: uv run --env-file .env python scripts/migrar.py
 services:
@@ -70,6 +71,19 @@ services:
       timeout: 30s
     logging:
       driver: local # borra los mensajes antiguos; con el de fábrica crecerían sin límite
+
+  # Informe de calidad de cada día, cuando ya está completo. Va aparte de la ingesta, con su propio
+  # nombre de imagen: así se puede cambiar uno sin volver a crear el otro.
+  calidad:
+    extends:
+      service: ingesta
+    image: vigia-calidad
+    container_name: vigia-calidad
+    command: ["python", "scripts/calidad.py"]
+    healthcheck: # ¿algún día acabó hace más de 24 horas y sigue sin su informe?
+      test: ["CMD", "python", "scripts/informe_calidad.py"]
+      start_period: 30m # al arrancar puede tener que hacer los de varios días
+      interval: 10m
 
   # Copia de seguridad diaria en data/copias.
   copias:

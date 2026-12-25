@@ -1,4 +1,5 @@
-# Imagen con los programas de Vigía. De momento, la ingesta en directo (ver docker-compose.yml).
+# Imagen con los programas de Vigía: la ingesta en directo y los informes de calidad (ver
+# docker-compose.yml).
 
 # 1. Instalar las dependencias exactas de uv.lock, sin las de desarrollo.
 FROM ghcr.io/astral-sh/uv:0.13.13-python3.12-trixie-slim AS instalacion
