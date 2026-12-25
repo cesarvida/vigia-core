@@ -31,6 +31,16 @@ def nodos_de_eventos() -> getlogs.NodosDeEventos:
     )
 
 
+def nodos_por_separado() -> dict[str, getlogs.NodosDeEventos]:
+    """Los mismos, cada uno por su lado, para comparar lo que dicen. Aquí no hay prisa."""
+    return {
+        url.removeprefix("https://"): getlogs.NodosDeEventos(
+            [rpc.cliente_rpc(url, timeout=30, reintentos=4)]
+        )
+        for url in config.NODOS_DE_EVENTOS
+    }
+
+
 def cliente_hypersync(reintentos: int = 50, timeout_ms: int = 180_000) -> Any:
     """Envio HyperSync, para descargar el histórico.
 

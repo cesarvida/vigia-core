@@ -44,3 +44,10 @@ def test_la_ingesta_lee_con_el_nodo_con_prisa(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(sys, "argv", ["ingesta.py", "--una-vez"])
     guion.main()
     assert creadas == [("postgresql://", None, fuentes.nodo_con_prisa)]
+
+
+def test_los_nodos_de_eventos_por_separado() -> None:
+    """Cada nombre pregunta a un solo nodo: si no, uno contestaría por el otro."""
+    nodos = fuentes.nodos_por_separado()
+    assert ["https://" + nombre for nombre in nodos] == list(config.NODOS_DE_EVENTOS)
+    assert all(len(n.nodos) == 1 for n in nodos.values())

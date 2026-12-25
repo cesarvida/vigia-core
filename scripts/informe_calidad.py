@@ -6,10 +6,16 @@ Uso (desde la raíz de vigia-core):
 Sin fecha, el de ayer (UTC). Comprueba (``vigia.calidad``):
 
 - que nuestros eventos de ese día explican, a la unidad, lo que ha cambiado en los contratos de
-  Morpho Blue y Aave V3;
+  Morpho Blue y Aave V3, y que son los mismos que dan los dos nodos de eventos: el que lee la
+  ingesta y otro que hace de segunda opinión;
+- que las horas son posibles;
+- que hay una foto por hora y una completa, sin cifras imposibles ni que se contradigan, y que la
+  deuda de la completa suma la de los contratos;
 - que el HF de 200 posiciones de la foto completa del día (la mitad, de las que están al borde) es
-  el de los contratos, con menos de un 0,1 % de diferencia. Los días anteriores a la primera foto se
-  quedan sin este control.
+  el de los contratos, con menos de un 0,1 % de diferencia, y en Morpho también su garantía.
+
+Los días anteriores a la primera foto se quedan sin los controles de las fotos. Lo que sale como
+MIRAR no es un fallo: por ejemplo, un oráculo parado lejos del precio de mercado.
 
 Vale para cualquier día pasado, pero hace falta un nodo que guarde el estado antiguo (Alchemy). Si
 algo no cuadra, termina con error.
@@ -19,10 +25,11 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 
 from vigia import bd, calidad, config, fuentes, progreso
+from vigia.calidad import fotos
 from vigia.indexer import bloques
 
 EJEMPLOS = 10
-"""Fallos de cada control que se escriben."""
+"""Fallos y avisos de cada control que se escriben."""
 
 
 def main() -> None:
@@ -41,15 +48,16 @@ def main() -> None:
         except ValueError:
             sys.exit(f"Los eventos guardados no llegan al final del {fecha:%d-%m-%Y} (UTC)")
         print(f"Calidad del {fecha:%d-%m-%Y} (bloques {d.antes + 1:,} a {d.ultimo:,})", flush=True)
-        controles = calidad.revisar(con, llamar, d)
-        if not calidad.hay_fotos(con, d):
-            print("Ese día aún no se hacían fotos: no se comprueba el HF")
+        controles = calidad.revisar(con, llamar, fuentes.nodos_por_separado(), d)
+        if not fotos.hay_fotos(con, d):
+            print("Ese día aún no se hacían fotos: no se comprueban")
     for c in controles:
         print(f"{'BIEN ' if c.bien else 'FALLO'}  {c.nombre}: {c.revisados:,} revisados")
-        for fallo in c.fallos[:EJEMPLOS]:
-            print(f"         {fallo}")
-        if len(c.fallos) > EJEMPLOS:
-            print(f"         ... y {len(c.fallos) - EJEMPLOS:,} más")
+        for lineas, que in ((c.fallos, "     "), (c.avisos, "MIRAR")):
+            for linea in lineas[:EJEMPLOS]:
+                print(f"  {que}  {linea}")
+            if len(lineas) > EJEMPLOS:
+                print(f"  {que}  ... y {len(lineas) - EJEMPLOS:,} más")
     mal = sum(not c.bien for c in controles)
     if mal:
         sys.exit(f"Resultado: {mal} controles no pasan")

@@ -16,36 +16,19 @@ import argparse
 import json
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 
 from vigia import bd, config, progreso, rpc, tramo
 from vigia.bd import Conexion
+from vigia.calidad import eventos, fotos
 from vigia.indexer import bloques, fotografiar
 from vigia.indexer.getlogs import NodosDeEventos
-from vigia.indexer.masiva import ESQUEMA
 from vigia.indexer.protocolos import PROTOCOLOS
-from vigia.tramo import EventoWindows, FotoHora, Hallazgo
+from vigia.tramo import EventoWindows, Hallazgo
 
 # Para ver en el log la revisión de mercados anterior al tramo
 _ANTES = timedelta(hours=25)
-
-_FOTOS = """
-SELECT date_trunc('hour', s.ts, 'UTC'), p.protocol, count(DISTINCT s.ts), min(s.ts),
-  array_agg(DISTINCT s.block),
-  count(*) FILTER (WHERE s.debt_usd >= 100 OR s.debt_usd IS NULL),
-  count(*) FILTER (WHERE s.debt_usd IS NULL),
-  count(*) FILTER (WHERE s.debt_usd < 100)
-FROM positions_snapshot AS s JOIN positions AS p ON p.id = s.position_id
-WHERE p.chain_id = %s AND s.ts >= %s AND s.ts < %s
-GROUP BY 1, 2
-"""
-
-_EVENTOS = """
-SELECT block, extract(epoch FROM ts)::bigint, log_index, tx_hash, address,
-  topic0, topic1, topic2, topic3, data
-FROM events_raw WHERE chain_id = %s AND topic0 = ANY(%s) AND block BETWEEN %s AND %s
-"""
 
 _VISOR = """
 $ErrorActionPreference = 'Stop'
@@ -87,16 +70,6 @@ def docker_log(contenedor: str, desde: datetime, hasta: datetime | None = None) 
     return ejecutar(["docker", "logs", "--since", desde.isoformat(), *fin, contenedor])
 
 
-def fotos(con: Conexion, desde: datetime, hasta: datetime) -> list[FotoHora]:
-    filas = con.execute(_FOTOS, (config.BASE, desde, hasta)).fetchall()
-    return [
-        FotoHora(
-            hora.astimezone(UTC), protocolo, momentos, primera.astimezone(UTC), frozenset(b), *n
-        )
-        for hora, protocolo, momentos, primera, b, *n in filas
-    ]
-
-
 def eventos_de_windows(desde: datetime, hasta: datetime) -> list[EventoWindows] | None:
     """Los del visor de eventos que importan, o ``None`` si esto no es Windows."""
     if sys.platform != "win32":
@@ -118,26 +91,23 @@ def comparar(
         sin_nada = Hallazgo(False, "Todavía no hay nada definitivo del tramo que comparar")
         return [sin_nada], "", None
     primero, ultimo, comparado = rango
-    filtro = {c: t for p in PROTOCOLOS.values() for c, t in p.filtro(llamar).items()}
-    temas = sorted({bytes.fromhex(t[2:]) for temas in filtro.values() for t in temas})
-    nodo = NodosDeEventos([llamar])
+    filtro = eventos.filtro_de_todos(llamar)
+    leer_nodo = eventos.lector_nodo(NodosDeEventos([llamar]), filtro)
     hechos = 0
 
-    def del_nodo(a: int, b: int) -> list[tuple[object, ...]]:
+    def del_nodo(a: int, b: int) -> Iterable[tramo.Evento]:
         nonlocal hechos
         hechos += 1
         if hechos % 50 == 0:
             print(f"  ... {url}: bloque {b:,} de {ultimo:,}", file=sys.stderr, flush=True)
-        filas = nodo.eventos(filtro, a, b).to_pylist()
-        return [tuple(e[k] for k in ESQUEMA.names) for e in filas]
+        return leer_nodo(a, b)
 
-    def de_la_bd(a: int, b: int) -> list[tuple[object, ...]]:
-        return con.execute(_EVENTOS, (config.BASE, temas, a, b)).fetchall()
-
-    total, faltan, sobran = tramo.comparar_eventos(del_nodo, de_la_bd, primero, ultimo)
+    total, faltan, sobran = tramo.comparar_eventos(
+        del_nodo, eventos.lector_bd(con, filtro), primero, ultimo
+    )
     hallazgos = []
     if faltan or sobran or not total:
-        texto = f"{total:,} en el nodo, faltan {faltan:,} y sobran {sobran:,}"
+        texto = f"{total:,} en el nodo, faltan {len(faltan):,} y sobran {len(sobran):,}"
         hallazgos.append(Hallazgo(True, texto))
     if comparado + timedelta(seconds=60) < hasta:
         cuando = f"{comparado:%d-%m %H:%M}"
@@ -176,14 +146,14 @@ def main() -> None:
     print(f"Tramo: {desde:%d-%m %H:%M} a {final:%d-%m %H:%M} UTC ({args.horas} h)")
 
     inspeccion = json.loads(ejecutar(["docker", "inspect", "vigia-db", "vigia-ingesta"]))
-    eventos = eventos_de_windows(desde, hasta)
-    suspensiones = tramo.periodos_en_suspension(eventos or [], desde, hasta)
+    de_windows = eventos_de_windows(desde, hasta)
+    suspensiones = tramo.periodos_en_suspension(de_windows or [], desde, hasta)
     vistos: list[Hallazgo] = []
     with bd.conectar(config.variable("DATABASE_URL")) as con:
         con.execute("SET default_transaction_read_only = on")
         # La última, antes que la lista: una foto guardada entre medias queda como pendiente
         reciente = fotografiar.ultima_hora(con)
-        guardadas = fotos(con, desde, final)
+        guardadas = fotos.por_hora(con, desde, final)
         # El log, después de las fotos: cada una se apunta en él justo después de guardarse
         registros = tramo.leer_log(docker_log("vigia-ingesta", desde - _ANTES))
         del_tramo = [r for r in registros if desde <= r.hora <= hasta + tramo.MARGEN_FOTO]
@@ -237,8 +207,8 @@ def main() -> None:
         )
         windows = (
             [Hallazgo(False, "No se ha comprobado: solo se sabe mirar en Windows")]
-            if eventos is None
-            else tramo.revisar_windows(eventos)
+            if de_windows is None
+            else tramo.revisar_windows(de_windows)
         )
         vistos += informar("Windows", windows, "ni reinicios, ni suspensiones, ni desenchufes")
         comparados: list[datetime | None] = []

@@ -13,7 +13,7 @@ Cada comprobación devuelve sus hallazgos. Los graves suspenden el tramo; los de
 
 import re
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Any, NamedTuple
@@ -433,22 +433,28 @@ def revisar_log_copias(texto: str, desde: datetime, hasta: datetime) -> list[Hal
 # ----------------------------------------------------------------------------------------- eventos
 
 
-Lector = Callable[[int, int], Iterable[Hashable]]
-"""Los eventos de un rango de bloques, ambos incluidos, cada uno como una tupla."""
+Evento = tuple[Any, ...]
+"""Todas sus columnas, con el bloque la primera."""
+
+Lector = Callable[[int, int], Iterable[Evento]]
+"""Los eventos de un rango de bloques, ambos incluidos."""
 
 
 def comparar_eventos(
     del_nodo: Lector, de_la_bd: Lector, desde: int, hasta: int, trozo: int = 2_000
-) -> tuple[int, int, int]:
-    """(eventos que da el nodo, cuántos faltan en la base de datos, cuántos sobran)."""
-    total = faltan = sobran = 0
+) -> tuple[int, list[Evento], list[Evento]]:
+    """(cuántos eventos da el nodo, los que faltan en la base de datos, los que sobran)."""
+    total = 0
+    faltan: list[Evento] = []
+    sobran: list[Evento] = []
     for a in range(desde, hasta + 1, trozo):
         b = min(a + trozo - 1, hasta)
         suyos, mios = Counter(del_nodo(a, b)), Counter(de_la_bd(a, b))
         total += suyos.total()
-        faltan += (suyos - mios).total()
-        sobran += (mios - suyos).total()
-    return total, faltan, sobran
+        faltan += (suyos - mios).elements()
+        sobran += (mios - suyos).elements()
+    # Por bloque y posición. Entre iguales da lo mismo, y no todo lo demás se puede ordenar
+    return total, sorted(faltan, key=lambda e: e[:3]), sorted(sobran, key=lambda e: e[:3])
 
 
 def rango_a_comparar(

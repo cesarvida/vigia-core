@@ -84,7 +84,7 @@ Con los datos dentro:
 |---|---|
 | Saber hasta dónde llegan los datos | `scripts/estado.py` |
 | Comprobar que en un tramo de horas no falta ninguna foto ni ningún evento | `scripts/comprobar_ingesta.py --desde 2026-12-26T00:00Z` |
-| Calidad de un día: nuestros eventos explican, a la unidad, lo que cambió en los contratos, y el HF de 200 posiciones fotografiadas es el suyo | `scripts/informe_calidad.py [2026-12-24]` |
+| Calidad de un día: nuestros eventos explican, a la unidad, lo que cambió en los contratos y son los mismos que dan otros nodos; no falta ninguna foto, sus cifras son posibles y su deuda y su HF son los de los contratos. Avisa de los oráculos parados lejos del mercado | `scripts/informe_calidad.py [2026-12-24]` |
 | Posiciones de Morpho en un bloque, comparadas con el contrato | `scripts/posiciones_morpho.py [bloque]` |
 | Posiciones de Aave en un bloque (saldos, garantías y e-Mode), comparadas con el contrato | `scripts/posiciones_aave.py [bloque]` |
 | Examen del factor de salud: 200 posiciones al azar, Vigía frente a la cadena | `scripts/examen_hf.py [bloque]` |

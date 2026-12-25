@@ -1,8 +1,10 @@
 """Piezas comunes a varios tests."""
 
 from collections.abc import Callable, Sequence
+from datetime import date
 
 from vigia import multicall
+from vigia.calidad import Dia
 from vigia.rpc import Llamada, LlamarLote, Respuesta
 
 Contratos = Callable[[str, str], str | None]
@@ -69,3 +71,24 @@ def nodo_falso(contratos: Contratos, pedidas: list[Llamada] | None = None) -> Ll
         return respuestas
 
     return llamar
+
+
+def nodo_por_bloque(contratos: Callable[[int, str, str], str | None]) -> LlamarLote:
+    """Un nodo que guarda el pasado: ``contratos`` recibe también el bloque."""
+
+    def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        respuestas: list[Respuesta] = []
+        for llamada in llamadas:
+            bloque = int(llamada[1][1], 16)
+            respuestas += nodo_falso(lambda c, d, b=bloque: contratos(b, c, d))([llamada])  # type: ignore[misc]
+        return respuestas
+
+    return llamar
+
+
+HOY = date(2026, 12, 24)
+
+
+def un_dia(antes: int, ultimo: int) -> Dia:
+    """``HOY``, con los bloques que se quiera."""
+    return Dia(HOY, antes, ultimo)

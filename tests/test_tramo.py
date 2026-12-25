@@ -577,10 +577,12 @@ def test_los_eventos_se_comparan_por_trozos_y_sin_saltarse_ninguno() -> None:
         mios = [e for e in cadena_de_verdad if e[0] not in (12, 13, 30)]
         return [e for e in [*mios, (25, "x")] if a <= e[0] <= b]
 
-    assert tramo.comparar_eventos(del_nodo, de_la_bd, 10, 30, trozo=8) == (21, 3, 1)
+    total, faltan, sobran = tramo.comparar_eventos(del_nodo, de_la_bd, 10, 30, trozo=8)
+    assert (total, len(faltan), sobran) == (21, 3, [(25, "x")])
     assert pedidos == [(10, 17), (18, 25), (26, 30)]
     # El último trozo puede ser de un solo bloque
-    assert tramo.comparar_eventos(del_nodo, de_la_bd, 10, 30, trozo=10) == (21, 3, 1)
+    otra_vez = tramo.comparar_eventos(del_nodo, de_la_bd, 10, 30, trozo=10)
+    assert otra_vez == (total, faltan, sobran)
 
 
 def test_se_compara_hasta_donde_haya_algo_definitivo() -> None:
