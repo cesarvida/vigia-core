@@ -76,11 +76,14 @@ docker compose --profile directo ps     # ¿sale «healthy»?
 docker logs -f vigia-ingesta            # qué está haciendo
 ```
 
+El equipo no tiene que estar siempre encendido: al volver, la ingesta descarga los eventos que faltan y hace, por orden, la foto de cada hora perdida (unos 10 minutos por día parado). Para las horas pasadas el nodo tiene que guardar el estado antiguo, como el de Alchemy ([ADR-004](docs/adr/0004-recuperar-las-fotos-perdidas.md)). Docker tiene que estar en marcha; `scripts/estado.py` dice por dónde va.
+
 Con los datos dentro:
 
 | Para qué | Comando |
 |---|---|
 | Saber hasta dónde llegan los datos | `scripts/estado.py` |
+| Comprobar que en un tramo de horas no falta ninguna foto ni ningún evento | `scripts/comprobar_ingesta.py --desde 2026-12-26T00:00Z` |
 | Posiciones de Morpho en un bloque, comparadas con el contrato | `scripts/posiciones_morpho.py [bloque]` |
 | Posiciones de Aave en un bloque (saldos, garantías y e-Mode), comparadas con el contrato | `scripts/posiciones_aave.py [bloque]` |
 | Examen del factor de salud: 200 posiciones al azar, Vigía frente a la cadena | `scripts/examen_hf.py [bloque]` |
