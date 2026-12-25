@@ -4,6 +4,10 @@ Sirve para la prueba de 72 horas (T06) y para otras más largas, como 30 días s
 solo lo que se decide a partir de los datos. Quién los lee (la base de datos, Docker, Windows y
 otros nodos) es ``scripts/comprobar_ingesta.py``.
 
+Lo que se exige es que no falte nada: cada hora con su foto y ningún evento perdido. El equipo no
+tiene que estar siempre encendido: apagarlo, suspenderlo o reiniciarlo no suspende el tramo, porque
+al volver se recupera todo. Esas cosas solo se apuntan, para mirarlas.
+
 Cada comprobación devuelve sus hallazgos. Los graves suspenden el tramo; los demás hay que mirarlos.
 """
 
@@ -15,7 +19,7 @@ from itertools import pairwise
 from typing import Any, NamedTuple
 
 from vigia import progreso
-from vigia.indexer import directo
+from vigia.indexer import bloques, directo
 from vigia.indexer.bloques import LectorMarcas
 
 
@@ -34,7 +38,7 @@ PROTOCOLOS_CON_FOTO = ("morpho", "aave")
 
 MARGEN_FOTO = timedelta(minutes=40)
 """La foto de una hora se hace cuando su primer bloque ya es definitivo, unos 20 minutos después:
-pasado este margen, tiene que estar."""
+pasado este margen, tiene que estar, o la ingesta la tiene que estar recuperando."""
 
 
 class FotoHora(NamedTuple):
@@ -54,6 +58,18 @@ def horas_esperadas(desde: datetime, horas: int, ahora: datetime) -> list[dateti
     """Las horas del tramo que ya deberían tener su foto."""
     todas = (desde + timedelta(hours=i) for i in range(horas))
     return [h for h in todas if h + MARGEN_FOTO <= ahora]
+
+
+def separar_pendientes(
+    horas: Sequence[datetime], ultima: datetime | None
+) -> tuple[list[datetime], list[datetime]]:
+    """(Horas que ya tienen que tener foto, horas que la ingesta aún no ha recuperado).
+
+    ``ultima`` es la hora de la foto más reciente. Se recuperan en orden: las posteriores a ella
+    están por hacer, y una anterior que falte se ha perdido.
+    """
+    hechas = [h for h in horas if ultima is not None and h <= ultima]
+    return hechas, list(horas[len(hechas) :])
 
 
 def revisar_fotos(filas: Sequence[FotoHora], horas: Sequence[datetime]) -> list[Hallazgo]:
@@ -137,12 +153,11 @@ def revisar_latido(
     suspensiones: Sequence[tuple[datetime, datetime]] = (),
     ahora: datetime | None = None,
 ) -> list[Hallazgo]:
-    """Ratos sin vueltas.
+    """Ratos sin vueltas. Si coinciden con un rato en suspensión, se dice.
 
-    Son un fallo si pasan de lo que el healthcheck da por parado, o si coinciden con un rato en
-    suspensión: entonces la ingesta no ha estado en marcha seguida. Un hueco que empieza dentro
-    del tramo se mide entero, aunque acabe después: si no, una ingesta colgada en los últimos
-    minutos pasaría por un hueco corto.
+    No suspenden: lo que pasa en ellos se recupera al volver, y si faltara algo lo dirían las fotos
+    y los eventos. Un hueco que empieza dentro del tramo se mide entero, aunque acabe después: si
+    no, una ingesta colgada en los últimos minutos pasaría por un hueco corto.
     """
     hallazgos: list[Hallazgo] = []
     momentos = [r.hora for r in _vueltas(registros, desde, hasta)]
@@ -152,10 +167,9 @@ def revisar_latido(
         if b - a <= HUECO_PARA_MIRAR:
             continue
         texto = f"{_minutos(b - a)} sin vueltas desde las {_cuando(a)}"
-        suspendido = any(entra < b and sale > a for entra, sale in suspensiones)
-        if suspendido:
+        if any(entra < b and sale > a for entra, sale in suspensiones):
             texto += ", con el portátil en suspensión"
-        hallazgos.append(Hallazgo(suspendido or b - a > progreso.RETRASO_MAXIMO, texto))
+        hallazgos.append(Hallazgo(False, texto))
     return hallazgos
 
 
@@ -193,10 +207,35 @@ def revisar_arranques(
     revisiones = [r.hora for r in registros if r.mensaje.startswith("Mercados de Morpho: ")]
     seguidas = timedelta(seconds=directo.CADA_REVISION - 60 * 60)
     return [
-        Hallazgo(True, f"La ingesta volvió a arrancar a las {_cuando(b)}")
+        Hallazgo(False, f"La ingesta volvió a arrancar a las {_cuando(b)}")
         for a, b in pairwise(revisiones)
         if desde <= b <= final and b - a < seguidas
     ]
+
+
+_DESAJUSTE = "La deuda de "
+"""Así empieza el error de ``fotografiar.tomar`` si la deuda sumada no es la del contrato."""
+
+
+def revisar_desajustes(filas: Sequence[FotoHora], registros: Sequence[Registro]) -> list[Hallazgo]:
+    """Deuda que no cuadra en una foto del tramo, se hiciera cuando se hiciera.
+
+    El error sale justo después de la línea de su foto: así se sabe de cuál es, aunque se
+    recuperara pasado el tramo.
+    """
+    del_tramo = {bloque for f in filas for bloque in f.bloques}
+    de_la_foto: set[int] = set()
+    cuando: list[datetime] = []
+    for r in registros:
+        if m := _FOTO.match(r.mensaje):
+            de_la_foto = {int(bloque.replace(",", "")) for bloque in m.groups()}
+        elif r.mensaje.startswith(_DESAJUSTE) and de_la_foto & del_tramo:
+            cuando.append(r.hora)
+    if not cuando:
+        return []
+    primera = _cuando(cuando[0])
+    texto = f"{len(cuando)} fotos con deuda que no cuadra (la primera, hecha el {primera})"
+    return [Hallazgo(True, texto)]
 
 
 def revisar_avisos(registros: Sequence[Registro], final: datetime | None = None) -> list[Hallazgo]:
@@ -205,8 +244,8 @@ def revisar_avisos(registros: Sequence[Registro], final: datetime | None = None)
     Son graves los errores, los errores no previstos (llevan rastro) y varias vueltas fallidas
     seguidas. Los avisos de cada foto sobre oráculos rotos y tokens sin precio son normales.
 
-    Lo apuntado pasado ``final`` solo se enseña: lo que pudiera estropear del tramo, las fotos y
-    los eventos, se comprueba aparte.
+    Lo apuntado pasado ``final`` solo se enseña: lo que pudiera estropear del tramo, las fotos,
+    su deuda (``revisar_desajustes``) y los eventos, se comprueba aparte.
     """
     grupos: dict[tuple[bool, str], list[datetime]] = {}
     fallidas = 0
@@ -214,6 +253,8 @@ def revisar_avisos(registros: Sequence[Registro], final: datetime | None = None)
         if r.mensaje.startswith("Bloque "):
             fallidas = 0
         if r.nivel in ("DEBUG", "INFO") or any(n.match(r.mensaje) for n in _NORMALES):
+            continue
+        if r.mensaje.startswith(_DESAJUSTE):
             continue
         if r.mensaje.startswith("La vuelta ha fallado"):
             fallidas += 1
@@ -260,9 +301,8 @@ _REINICIOS = {
 }
 _ENTRA_EN_SUSPENSION = {(42, _ENERGIA), (506, _ENERGIA)}  # 506 y 507: la suspensión moderna
 _SALE_DE_SUSPENSION = {(107, _ENERGIA), (507, _ENERGIA)}
-_BD_GRAVE = re.compile(
-    r"PANIC|starting PostgreSQL|not properly shut down|No space left|out of memory"
-)
+_BD_GRAVE = re.compile(r"PANIC|No space left|out of memory")
+_BD_PARA_MIRAR = re.compile(r"starting PostgreSQL|not properly shut down")
 _COPIA_HECHA = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) Copia hecha")
 SIN_COPIA = timedelta(hours=26)
 """Lo mismo que aguanta el healthcheck de las copias."""
@@ -312,13 +352,12 @@ def revisar_windows(eventos: Iterable[EventoWindows]) -> list[Hallazgo]:
         clave, cuando = (e.id, e.proveedor), _cuando(e.hora)
         if clave in _REINICIOS:
             texto = f"Windows se apagó o arrancó a las {cuando} (evento {e.id})"
-            hallazgos.append(Hallazgo(True, texto))
+            hallazgos.append(Hallazgo(False, texto))
         elif clave in _ENTRA_EN_SUSPENSION:
             suspensiones.append(e.hora)
         elif clave == (105, _ENERGIA) and e.con_corriente is False:
             hallazgos.append(Hallazgo(False, f"El portátil se desenchufó a las {cuando}"))
     if suspensiones:
-        # Si llegó a parar la ingesta, lo dice además el latido, y ahí es un fallo
         primera = _cuando(suspensiones[0])
         texto = f"El portátil entró en suspensión (la primera vez, a las {primera})"
         hallazgos.append(Hallazgo(False, texto))
@@ -328,10 +367,10 @@ def revisar_windows(eventos: Iterable[EventoWindows]) -> list[Hallazgo]:
 def revisar_contenedores(
     inspecciones: Iterable[Mapping[str, Any]], desde: datetime, final: datetime, ahora: datetime
 ) -> list[Hallazgo]:
-    """Con la salida de ``docker inspect``: ninguno se ha parado, reiniciado ni recreado durante
-    el tramo.
+    """Con la salida de ``docker inspect``: si alguno se ha parado, reiniciado o recreado.
 
-    Con el tramo ya terminado, que ahora esté parado o enfermo no cuenta.
+    Solo suspende quedarse sin memoria: de lo demás se recupera al volver. Con el tramo ya
+    terminado, que ahora esté parado o enfermo no cuenta.
     """
     hallazgos: list[Hallazgo] = []
     for c in inspecciones:
@@ -349,19 +388,26 @@ def revisar_contenedores(
             reinicios = f" (Docker lo ha reiniciado {veces} veces)" if veces else ""
             problemas.append(f"arrancó a las {_cuando(arranque)}, dentro del tramo{reinicios}")
         if estado["OOMKilled"]:
-            problemas.append("se quedó sin memoria")
+            hallazgos.append(Hallazgo(True, f"{nombre} se quedó sin memoria"))
         if ahora <= final:
             if not estado["Running"]:
                 problemas.append("está parado")
             elif estado.get("Health", {}).get("Status") == "unhealthy":
                 problemas.append("está unhealthy")
-        hallazgos.extend(Hallazgo(True, f"{nombre} {p}") for p in problemas)
+        hallazgos.extend(Hallazgo(False, f"{nombre} {p}") for p in problemas)
     return hallazgos
 
 
 def revisar_log_bd(texto: str) -> list[Hallazgo]:
-    """Arranques, apagados sucios y falta de disco o memoria de PostgreSQL."""
-    return [Hallazgo(True, x[:150]) for x in texto.splitlines() if _BD_GRAVE.search(x)]
+    """Falta de disco o memoria de PostgreSQL, que suspende, y arranques y apagados sucios.
+
+    De un apagón PostgreSQL se recupera solo, así que estos solo hay que mirarlos.
+    """
+    return [
+        Hallazgo(bool(_BD_GRAVE.search(x)), x[:150])
+        for x in texto.splitlines()
+        if _BD_GRAVE.search(x) or _BD_PARA_MIRAR.search(x)
+    ]
 
 
 def revisar_log_copias(texto: str, desde: datetime, hasta: datetime) -> list[Hallazgo]:
@@ -385,22 +431,6 @@ def revisar_log_copias(texto: str, desde: datetime, hasta: datetime) -> list[Hal
 
 
 # ----------------------------------------------------------------------------------------- eventos
-
-
-def primer_bloque_desde(leer: LectorMarcas, momento: int, ultimo: int) -> int:
-    """El primer bloque con hora Unix ``momento`` o posterior, por bisección hasta ``ultimo``."""
-    hora_ultimo = leer([ultimo])[ultimo]
-    if hora_ultimo < momento:
-        raise ValueError(f"El bloque {ultimo:,} es anterior al momento buscado")
-    # No ha habido nunca más de 10 bloques por segundo: no hace falta buscar más atrás
-    bajo, alto = max(ultimo - (hora_ultimo - momento) * 10 - 10, 0), ultimo
-    while bajo < alto:
-        medio = (bajo + alto) // 2
-        if leer([medio])[medio] < momento:
-            bajo = medio + 1
-        else:
-            alto = medio
-    return bajo
 
 
 Lector = Callable[[int, int], Iterable[Hashable]]
@@ -431,11 +461,11 @@ def rango_a_comparar(
     hora_tope = leer([tope])[tope]
     if hora_tope < desde.timestamp():
         return None
-    primero = primer_bloque_desde(leer, int(desde.timestamp()), tope)
+    primero = bloques.primer_bloque_desde(leer, int(desde.timestamp()), tope)
     if hora_tope < hasta.timestamp():
         ultimo = tope
     else:
-        ultimo = primer_bloque_desde(leer, int(hasta.timestamp()), tope) - 1
+        ultimo = bloques.primer_bloque_desde(leer, int(hasta.timestamp()), tope) - 1
     return primero, ultimo, datetime.fromtimestamp(hora_tope, UTC)
 
 
@@ -447,12 +477,14 @@ def veredicto(
     final: datetime,
     ahora: datetime,
     comparados: Sequence[datetime | None],
+    pendientes: int = 0,
 ) -> tuple[bool, str]:
     """Si el tramo va bien, y la última línea del informe.
 
     ``comparados`` tiene, por cada nodo, la hora hasta la que se han comparado sus eventos (o
-    ``None``); está vacío si no se ha preguntado a ninguno. Con el tramo terminado no basta con no
-    tener fallos: mientras quede algo sin comparar no se sabe si falta algún evento.
+    ``None``); está vacío si no se ha preguntado a ninguno. ``pendientes`` son las horas cuya foto
+    la ingesta aún no ha recuperado. Con el tramo terminado no basta con no tener fallos: mientras
+    queden fotos por recuperar o eventos sin comparar, no se sabe si falta algo.
     """
     fallos = sum(h.grave for h in hallazgos)
     por_mirar = f"cosas que mirar: {len(hallazgos) - fallos}"
@@ -461,6 +493,12 @@ def veredicto(
     if ahora < final:
         faltan = (final - ahora) / timedelta(hours=1)
         return True, f"Resultado: sin fallos de momento ({por_mirar}); faltan {faltan:.0f} h"
+    if pendientes:
+        return False, (
+            f"Resultado: incompleto ({por_mirar}). Quedan {pendientes} horas sin foto, que la "
+            "ingesta aún no ha recuperado: déjala en marcha (scripts/estado.py dice por dónde va) "
+            "y vuelve a lanzarlo"
+        )
     alcanzado = [c for c in comparados if c is not None]
     hasta = min(alcanzado) if alcanzado and len(alcanzado) == len(comparados) else None
     if hasta is None or hasta < final:

@@ -6,7 +6,10 @@ Uso (desde la raíz de vigia-core, en el equipo donde corre la ingesta, con sus 
 ``--horas`` dice cuántas dura el tramo (72 por defecto) y ``--rapido`` se salta la comparación de
 los eventos con otros nodos, que tarda unos 10 minutos para 72 horas. Si el tramo no ha terminado,
 comprueba lo que lleva. Termina con error si hay algún fallo o si, con el tramo ya terminado,
-quedan eventos sin comparar.
+quedan fotos sin recuperar o eventos sin comparar.
+
+El equipo puede haberse apagado o suspendido dentro del tramo: al volver la ingesta recupera lo que
+falte, y eso es lo que se comprueba.
 """
 
 import argparse
@@ -18,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 
 from vigia import bd, config, progreso, rpc, tramo
 from vigia.bd import Conexion
-from vigia.indexer import bloques
+from vigia.indexer import bloques, fotografiar
 from vigia.indexer.getlogs import NodosDeEventos
 from vigia.indexer.masiva import ESQUEMA
 from vigia.indexer.protocolos import PROTOCOLOS
@@ -178,14 +181,26 @@ def main() -> None:
     vistos: list[Hallazgo] = []
     with bd.conectar(config.variable("DATABASE_URL")) as con:
         con.execute("SET default_transaction_read_only = on")
+        # La última, antes que la lista: una foto guardada entre medias queda como pendiente
+        reciente = fotografiar.ultima_hora(con)
         guardadas = fotos(con, desde, final)
         # El log, después de las fotos: cada una se apunta en él justo después de guardarse
         registros = tramo.leer_log(docker_log("vigia-ingesta", desde - _ANTES))
         del_tramo = [r for r in registros if desde <= r.hora <= hasta + tramo.MARGEN_FOTO]
+        ultima = None if reciente is None else datetime.fromtimestamp(reciente * 3600, UTC)
+        horas, pendientes = tramo.separar_pendientes(horas, ultima)
         con_foto = f"{len(horas)} horas, los dos protocolos" if horas else "aún no toca ninguna"
         vistos += informar("Fotos", tramo.revisar_fotos(guardadas, horas), con_foto)
+        if pendientes:
+            texto = f"{len(pendientes)} horas por recuperar, desde las {pendientes[0]:%d-%m %H:%M}"
+            vistos += informar("Fotos", [Hallazgo(False, texto)], "")
         vistos += informar(
             "Fotos en el log", tramo.revisar_autoria(guardadas, registros), "las hizo la ingesta"
+        )
+        vistos += informar(
+            "Deuda",
+            tramo.revisar_desajustes(guardadas, registros),
+            "la sumada cuadra con la del contrato en todas las fotos",
         )
         vistos += informar(
             "Latido",
@@ -240,7 +255,7 @@ def main() -> None:
     print("CU     Se miran en el panel de Alchemy, día a día: menos de 150.000 (lo normal, 45.000)")
     if args.rapido:
         print("       Sin comparar los eventos: falta lanzarlo sin --rapido")
-    bien_ido, linea = tramo.veredicto(vistos, final, ahora, comparados)
+    bien_ido, linea = tramo.veredicto(vistos, final, ahora, comparados, len(pendientes))
     if not bien_ido:
         sys.exit(linea)
     print(linea)

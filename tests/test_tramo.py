@@ -164,13 +164,11 @@ def test_un_log_sin_huecos_no_tiene_nada() -> None:
     assert tramo.revisar_latido(registros, DESDE, DESDE + 10 * MIN) == []
 
 
-@pytest.mark.parametrize(
-    "segundos, grave", [(151, False), (1_800, False), (1_801, True)], ids=["corto", "30", "más"]
-)
-def test_un_hueco_se_mira_y_si_pasa_de_30_min_suspende(segundos: int, grave: bool) -> None:
+@pytest.mark.parametrize("segundos", [151, 1_801, 3 * 86_400], ids=["corto", "30", "tres días"])
+def test_un_hueco_solo_se_mira_porque_se_recupera_al_volver(segundos: int) -> None:
     registros = log(vuelta(0), vuelta(segundos))
     [h] = tramo.revisar_latido(registros, DESDE, DESDE + timedelta(seconds=segundos))
-    assert h.grave is grave
+    assert not h.grave
 
 
 def rato(entra: int, sale: int) -> tuple[datetime, datetime]:
@@ -179,7 +177,7 @@ def rato(entra: int, sale: int) -> tuple[datetime, datetime]:
 
 
 @pytest.mark.parametrize(
-    "suspension, grave",
+    "suspension, suspendido",
     [
         (rato(30, 300), True),  # entra al empezar el hueco
         (rato(-3_600, 3_600), True),  # el hueco entero cae dentro
@@ -189,20 +187,20 @@ def rato(entra: int, sale: int) -> tuple[datetime, datetime]:
     ],
     ids=["dentro", "cubre", "momentánea", "antes", "después"],
 )
-def test_un_hueco_durante_una_suspension_suspende(
-    suspension: tuple[datetime, datetime], grave: bool
+def test_un_hueco_durante_una_suspension_lo_dice(
+    suspension: tuple[datetime, datetime], suspendido: bool
 ) -> None:
-    registros = log(vuelta(0), vuelta(600))  # 10 min: sin suspensión solo habría que mirarlo
+    registros = log(vuelta(0), vuelta(600))
     [h] = tramo.revisar_latido(registros, DESDE, DESDE + 10 * MIN, [suspension])
-    assert h.grave is grave
-    assert h.texto.endswith("con el portátil en suspensión") is grave
+    assert not h.grave
+    assert h.texto.endswith("con el portátil en suspensión") is suspendido
 
 
 def test_cada_hueco_mira_todas_las_suspensiones() -> None:
     registros = log(vuelta(0), vuelta(600), vuelta(660), vuelta(1_260))
     suspensiones = [rato(100, 200), rato(700, 800)]
     hallazgos = tramo.revisar_latido(registros, DESDE, DESDE + 21 * MIN, suspensiones)
-    assert len(graves(hallazgos)) == 2
+    assert [h.texto.endswith("en suspensión") for h in hallazgos] == [True, True]
     # Sin hueco no dice nada: la ingesta ha seguido
     seguidas = log(*(vuelta(s) for s in range(0, 1_320, 60)))
     assert tramo.revisar_latido(seguidas, DESDE, DESDE + 21 * MIN, suspensiones) == []
@@ -210,13 +208,13 @@ def test_cada_hueco_mira_todas_las_suspensiones() -> None:
 
 def test_el_principio_y_el_final_del_tramo_tambien_cuentan() -> None:
     hallazgos = tramo.revisar_latido(log(vuelta(3_600)), DESDE, DESDE + 2 * HORA)
-    assert len(graves(hallazgos)) == 2
-    assert len(graves(tramo.revisar_latido([], DESDE, DESDE + HORA))) == 1
+    assert len(para_mirar(hallazgos)) == 2
+    assert len(para_mirar(tramo.revisar_latido([], DESDE, DESDE + HORA))) == 1
 
 
 def test_las_vueltas_fallidas_no_son_latido() -> None:
     registros = log(vuelta(0), *(fallida(s) for s in range(60, 2_400, 60)), vuelta(2_400))
-    assert len(graves(tramo.revisar_latido(registros, DESDE, DESDE + 40 * MIN))) == 1
+    assert len(para_mirar(tramo.revisar_latido(registros, DESDE, DESDE + 40 * MIN))) == 1
 
 
 def test_un_definitivo_parado_hay_que_mirarlo_pero_no_suspende() -> None:
@@ -272,8 +270,6 @@ def test_los_avisos_iguales_se_cuentan_juntos() -> None:
 
 
 def test_un_error_suspende_y_un_fallo_no_previsto_tambien() -> None:
-    deuda = "La deuda de 3 mercados no coincide con la del contrato: pueden faltar eventos"
-    assert len(graves(tramo.revisar_avisos(log((0, "ERROR", deuda))))) == 1
     assert len(graves(tramo.revisar_avisos(log((0, "CRITICAL", "Algo muy malo"))))) == 1
     no_previsto = tramo.leer_log(
         "2026-12-25 00:00:00 WARNING No se ha podido leer: mercados de fiar. 'x'\n"
@@ -303,6 +299,23 @@ def test_varias_vueltas_fallidas_seguidas_suspenden() -> None:
         "2026-12-25 00:00:00 ERROR   La vuelta ha fallado\nTraceback (most recent call last):\n"
     )
     assert not graves(tramo.revisar_avisos(con_rastro))
+
+
+def test_la_deuda_que_no_cuadra_en_una_foto_del_tramo_suspende_aunque_sea_posterior() -> None:
+    deuda = "La deuda de 3 mercados no coincide con la del contrato: pueden faltar eventos"
+    foto_de = "Fotos en los bloques {} (Morpho) y {} (Aave): 5 calculadas"
+    pasado = 10 * 24 * 3600  # recuperada mucho después del tramo
+    registros = log(
+        (pasado, "INFO", foto_de.format(102, 102)),
+        (pasado, "ERROR", deuda),
+        (pasado + 60, "INFO", foto_de.format(900, 900)),
+        (pasado + 60, "ERROR", deuda),  # de una foto de fuera del tramo
+    )
+    [texto] = graves(tramo.revisar_desajustes(tres_horas(), registros))
+    assert texto == "1 fotos con deuda que no cuadra (la primera, hecha el 04-01 00:00)"
+    assert tramo.revisar_desajustes(tres_horas(), registros[2:]) == []
+    # Los avisos generales no la cuentan dos veces
+    assert tramo.revisar_avisos(registros) == []
 
 
 def test_una_foto_que_no_consta_en_el_log_suspende() -> None:
@@ -339,8 +352,9 @@ def test_se_leen_los_eventos_que_saca_el_guion() -> None:
     "numero, proveedor",
     [(41, ENERGIA), (1074, "User32"), (6005, "EventLog"), (6006, "EventLog"), (6008, "EventLog")],
 )
-def test_un_reinicio_de_windows_suspende(numero: int, proveedor: str) -> None:
-    assert graves(tramo.revisar_windows([EventoWindows(numero, proveedor, DESDE, None)]))
+def test_un_reinicio_de_windows_solo_se_mira(numero: int, proveedor: str) -> None:
+    hallazgos = tramo.revisar_windows([EventoWindows(numero, proveedor, DESDE, None)])
+    assert para_mirar(hallazgos) and not graves(hallazgos)
 
 
 def test_suspensiones_y_desenchufes_hay_que_mirarlos() -> None:
@@ -436,9 +450,10 @@ def test_un_contenedor_de_antes_del_tramo_y_sano_esta_bien(bueno: dict[str, obje
     ],
     ids=["recreado", "sin memoria", "parado", "unhealthy"],
 )
-def test_un_contenedor_tocado_o_enfermo_suspende(malo: dict[str, object]) -> None:
-    [texto] = graves(inspeccionar(malo))
-    assert texto.startswith("vigia-ingesta ")
+def test_un_contenedor_tocado_o_enfermo_se_apunta(malo: dict[str, object]) -> None:
+    [h] = inspeccionar(malo)
+    assert h.texto.startswith("vigia-ingesta ")
+    assert h.grave is bool(malo["State"]["OOMKilled"])  # type: ignore[index]
 
 
 def test_se_miran_todos_los_contenedores() -> None:
@@ -448,10 +463,11 @@ def test_se_miran_todos_los_contenedores() -> None:
     assert texto.startswith("vigia-ingesta ")
 
 
-def test_una_parada_dentro_del_tramo_suspende_aunque_arranque_despues() -> None:
+def test_una_parada_dentro_del_tramo_se_apunta_aunque_arranque_despues() -> None:
     parado = contenedor(arranque="2026-12-28T00:10:00Z", parada="2026-12-27T23:40:00Z")
     hallazgos = inspeccionar(parado, FINAL + HORA)
-    assert graves(hallazgos) == ["vigia-ingesta se paró a las 27-12 23:40, dentro del tramo"]
+    assert "vigia-ingesta se paró a las 27-12 23:40, dentro del tramo" in para_mirar(hallazgos)
+    assert not graves(hallazgos)
     antes = contenedor(parada="2026-12-24T23:22:00Z")
     assert inspeccionar(antes) == []
     despues = contenedor(parada="2026-12-28T00:10:00Z")
@@ -463,7 +479,7 @@ def test_sin_memoria_suspende_tambien_con_el_tramo_terminado() -> None:
 
 
 def test_se_dice_si_docker_lo_reinicio_dentro_del_tramo() -> None:
-    [texto] = graves(inspeccionar(contenedor(arranque="2026-12-25T00:30:00Z", reinicios=2)))
+    [texto] = para_mirar(inspeccionar(contenedor(arranque="2026-12-25T00:30:00Z", reinicios=2)))
     assert texto.endswith("dentro del tramo (Docker lo ha reiniciado 2 veces)")
 
 
@@ -481,15 +497,26 @@ def test_con_el_tramo_terminado_lo_que_pase_ahora_no_suspende() -> None:
     "linea",
     [
         'PANIC:  could not write to file "pg_wal/xlogtemp.1"',
-        "LOG:  starting PostgreSQL 16.16",
-        "LOG:  database system was not properly shut down; automatic recovery in progress",
         'ERROR:  could not extend file "base/1/2": No space left on device',
         "ERROR:  out of memory",
     ],
-    ids=["panic", "arranque", "apagado sucio", "disco lleno", "sin memoria"],
+    ids=["panic", "disco lleno", "sin memoria"],
 )
 def test_cada_fallo_grave_de_la_base_de_datos_suspende(linea: str) -> None:
     assert len(graves(tramo.revisar_log_bd(linea))) == 1
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        "LOG:  starting PostgreSQL 16.16",
+        "LOG:  database system was not properly shut down; automatic recovery in progress",
+    ],
+    ids=["arranque", "apagado sucio"],
+)
+def test_arranques_y_apagados_de_la_base_de_datos_solo_se_miran(linea: str) -> None:
+    hallazgos = tramo.revisar_log_bd(linea)
+    assert len(para_mirar(hallazgos)) == 1 and not graves(hallazgos)
 
 
 def test_del_log_de_la_base_de_datos_solo_importa_lo_grave() -> None:
@@ -535,27 +562,6 @@ def cadena(horas: dict[int, int]) -> tuple[LectorMarcas, list[int]]:
         return {n: horas[n] for n in numeros}
 
     return leer, pedidos
-
-
-def test_se_encuentra_el_primer_bloque_de_un_momento() -> None:
-    # Bloques de 2 s hasta el 500 y de 0,2 s después, como cuando Base cambió de ritmo
-    horas = {n: n * 2 if n < 500 else 1_000 + (n - 500) // 5 for n in range(2_000)}
-    leer, pedidos = cadena(horas)
-    for momento in (0, 7, 998, 1_000, 1_001, 1_299):
-        esperado = next(n for n in range(2_000) if horas[n] >= momento)
-        assert tramo.primer_bloque_desde(leer, momento, 1_999) == esperado
-    pedidos.clear()
-    tramo.primer_bloque_desde(leer, 1_290, 1_999)
-    assert len(pedidos) <= 10 and min(pedidos) >= 1_999 - (1_299 - 1_290) * 10 - 10
-    # Con 10 bloques por segundo, lo más rápido que se da por posible, también
-    rapida, _ = cadena({n: n // 10 for n in range(2_000)})
-    assert tramo.primer_bloque_desde(rapida, 100, 1_999) == 1_000
-
-
-def test_no_se_puede_buscar_un_momento_que_aun_no_ha_llegado() -> None:
-    leer, _ = cadena({10: 100})
-    with pytest.raises(ValueError, match="anterior"):
-        tramo.primer_bloque_desde(leer, 101, 10)
 
 
 def test_los_eventos_se_comparan_por_trozos_y_sin_saltarse_ninguno() -> None:
@@ -644,10 +650,10 @@ def test_un_hueco_que_empieza_dentro_del_tramo_se_mide_entero() -> None:
     vuelve_a_las_9 = [vuelta(s) for s in range(9 * 3_600, 9 * 3_600 + 300, 60)]
     registros = log(*hasta_las_35, *vuelve_a_las_9)
     hallazgos = tramo.revisar_latido(registros, DESDE, fin, ahora=DESDE + 10 * HORA)
-    assert graves(hallazgos) == ["505 min sin vueltas desde las 25-12 00:35"]
+    assert para_mirar(hallazgos) == ["505 min sin vueltas desde las 25-12 00:35"]
     # Si no ha vuelto, hasta ahora
     hallazgos = tramo.revisar_latido(log(*hasta_las_35), DESDE, fin, ahora=DESDE + 70 * MIN)
-    assert graves(hallazgos) == ["35 min sin vueltas desde las 25-12 00:35"]
+    assert para_mirar(hallazgos) == ["35 min sin vueltas desde las 25-12 00:35"]
 
 
 def test_una_parada_hecha_ya_pasado_el_tramo_no_cuenta() -> None:
@@ -662,7 +668,7 @@ def revision(momento: datetime) -> str:
 
 def arranques(*momentos: datetime) -> list[str]:
     registros = tramo.leer_log("\n".join(map(revision, momentos)))
-    return graves(tramo.revisar_arranques(registros, DESDE, FINAL))
+    return para_mirar(tramo.revisar_arranques(registros, DESDE, FINAL))
 
 
 def test_dos_revisiones_de_mercados_seguidas_delatan_un_arranque() -> None:
@@ -683,3 +689,18 @@ def test_lo_apuntado_pasado_el_tramo_solo_se_ensena() -> None:
     assert not graves(hallazgos) and len(para_mirar(hallazgos)) == 1
     # Lo de justo al final todavía es del tramo
     assert graves(tramo.revisar_avisos(log((3_600, "ERROR", "Algo")), DESDE + HORA))
+
+
+def test_las_horas_posteriores_a_la_ultima_foto_estan_por_recuperar() -> None:
+    horas = [DESDE + n * HORA for n in range(4)]
+    assert tramo.separar_pendientes(horas, DESDE + HORA) == (horas[:2], horas[2:])
+    assert tramo.separar_pendientes(horas, DESDE + 9 * HORA) == (horas, [])
+    assert tramo.separar_pendientes(horas, None) == ([], horas)
+
+
+def test_terminado_con_fotos_por_recuperar_no_se_da_por_bueno() -> None:
+    bien, linea = tramo.veredicto([AVISA], FINAL, FINAL, [FINAL], pendientes=5)
+    assert not bien
+    assert "Quedan 5 horas sin foto" in linea
+    # A medias, es lo normal
+    assert tramo.veredicto([AVISA], FINAL, DESDE + HORA, [], pendientes=5)[0]
