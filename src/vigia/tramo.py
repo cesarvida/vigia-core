@@ -15,6 +15,7 @@ from itertools import pairwise
 from typing import Any, NamedTuple
 
 from vigia import progreso
+from vigia.indexer import directo
 from vigia.indexer.bloques import LectorMarcas
 
 
@@ -134,15 +135,20 @@ def revisar_latido(
     desde: datetime,
     hasta: datetime,
     suspensiones: Sequence[tuple[datetime, datetime]] = (),
+    ahora: datetime | None = None,
 ) -> list[Hallazgo]:
     """Ratos sin vueltas.
 
     Son un fallo si pasan de lo que el healthcheck da por parado, o si coinciden con un rato en
-    suspensión: entonces la ingesta no ha estado en marcha seguida.
+    suspensión: entonces la ingesta no ha estado en marcha seguida. Un hueco que empieza dentro
+    del tramo se mide entero, aunque acabe después: si no, una ingesta colgada en los últimos
+    minutos pasaría por un hueco corto.
     """
     hallazgos: list[Hallazgo] = []
-    horas = [desde, *(r.hora for r in _vueltas(registros, desde, hasta)), hasta]
-    for a, b in pairwise(horas):
+    momentos = [r.hora for r in _vueltas(registros, desde, hasta)]
+    if ahora and hasta - [desde, *momentos][-1] > HUECO_PARA_MIRAR:
+        hasta = next((r.hora for r in _vueltas(registros, hasta, ahora)), ahora)
+    for a, b in pairwise([desde, *momentos, hasta]):
         if b - a <= HUECO_PARA_MIRAR:
             continue
         texto = f"{_minutos(b - a)} sin vueltas desde las {_cuando(a)}"
@@ -156,9 +162,11 @@ def revisar_latido(
 def revisar_definitivo(
     registros: Sequence[Registro], desde: datetime, hasta: datetime
 ) -> list[Hallazgo]:
-    """Hay vueltas, pero el bloque definitivo no avanza: los eventos no se están dando por buenos.
+    """Hay vueltas, pero el bloque definitivo no avanza.
 
-    Sin ninguna vuelta en medio no se dice nada: ese rato ya lo cuenta ``revisar_latido``.
+    Solo hay que mirarlo: la ingesta sigue leyendo y no se pierde nada. Puede ser la cadena, que
+    tarda en dar los bloques por definitivos, o el nodo. Si dura tanto que se salta una hora, lo
+    dicen las fotos. Sin ninguna vuelta en medio no se dice nada: ese rato lo cuenta el latido.
     """
     vueltas = _vueltas(registros, desde, hasta)
     avances: list[datetime] = []
@@ -168,17 +176,37 @@ def revisar_definitivo(
             avances.append(r.hora)
             anterior = m[1]
     return [
-        Hallazgo(True, f"{_minutos(b - a)} sin avanzar desde las {_cuando(a)}")
+        Hallazgo(False, f"{_minutos(b - a)} sin avanzar desde las {_cuando(a)}")
         for a, b in pairwise([desde, *avances, hasta])
         if b - a > progreso.RETRASO_MAXIMO and any(a < r.hora < b for r in vueltas)
     ]
 
 
-def revisar_avisos(registros: Sequence[Registro]) -> list[Hallazgo]:
+def revisar_arranques(
+    registros: Sequence[Registro], desde: datetime, final: datetime
+) -> list[Hallazgo]:
+    """Arranques que Docker ya no recuerda, porque la ingesta se reinició otra vez después.
+
+    Los mercados se revisan al arrancar y luego una vez al día: dos revisiones en menos de 23 horas
+    delatan un arranque entre ellas. No ve el que cae en la hora anterior a la revisión que tocaba.
+    """
+    revisiones = [r.hora for r in registros if r.mensaje.startswith("Mercados de Morpho: ")]
+    seguidas = timedelta(seconds=directo.CADA_REVISION - 60 * 60)
+    return [
+        Hallazgo(True, f"La ingesta volvió a arrancar a las {_cuando(b)}")
+        for a, b in pairwise(revisiones)
+        if desde <= b <= final and b - a < seguidas
+    ]
+
+
+def revisar_avisos(registros: Sequence[Registro], final: datetime | None = None) -> list[Hallazgo]:
     """Los avisos y errores del log, agrupados por su primera frase.
 
     Son graves los errores, los errores no previstos (llevan rastro) y varias vueltas fallidas
     seguidas. Los avisos de cada foto sobre oráculos rotos y tokens sin precio son normales.
+
+    Lo apuntado pasado ``final`` solo se enseña: lo que pudiera estropear del tramo, las fotos y
+    los eventos, se comprueba aparte.
     """
     grupos: dict[tuple[bool, str], list[datetime]] = {}
     fallidas = 0
@@ -192,6 +220,8 @@ def revisar_avisos(registros: Sequence[Registro]) -> list[Hallazgo]:
             grave = fallidas >= VUELTAS_FALLIDAS
         else:
             grave = r.nivel != "WARNING" or r.traza
+        if final and r.hora > final:
+            grave = False
         primera_frase = re.split(r"[.,] ", r.mensaje)[0]
         grupos.setdefault((grave, primera_frase), []).append(r.hora)
     return [
@@ -389,3 +419,60 @@ def comparar_eventos(
         faltan += (suyos - mios).total()
         sobran += (mios - suyos).total()
     return total, faltan, sobran
+
+
+def rango_a_comparar(
+    leer: LectorMarcas, desde: datetime, hasta: datetime, tope: int
+) -> tuple[int, int, datetime] | None:
+    """Qué eventos se pueden comparar ya: primer bloque, último y hasta qué hora se llega.
+
+    ``tope`` es el último bloque dado por definitivo. ``None`` si aún no llega ni al principio.
+    """
+    hora_tope = leer([tope])[tope]
+    if hora_tope < desde.timestamp():
+        return None
+    primero = primer_bloque_desde(leer, int(desde.timestamp()), tope)
+    if hora_tope < hasta.timestamp():
+        ultimo = tope
+    else:
+        ultimo = primer_bloque_desde(leer, int(hasta.timestamp()), tope) - 1
+    return primero, ultimo, datetime.fromtimestamp(hora_tope, UTC)
+
+
+# --------------------------------------------------------------------------------------- veredicto
+
+
+def veredicto(
+    hallazgos: Sequence[Hallazgo],
+    final: datetime,
+    ahora: datetime,
+    comparados: Sequence[datetime | None],
+) -> tuple[bool, str]:
+    """Si el tramo va bien, y la última línea del informe.
+
+    ``comparados`` tiene, por cada nodo, la hora hasta la que se han comparado sus eventos (o
+    ``None``); está vacío si no se ha preguntado a ninguno. Con el tramo terminado no basta con no
+    tener fallos: mientras quede algo sin comparar no se sabe si falta algún evento.
+    """
+    fallos = sum(h.grave for h in hallazgos)
+    por_mirar = f"cosas que mirar: {len(hallazgos) - fallos}"
+    if fallos:
+        return False, f"Resultado: {fallos} fallos ({por_mirar})"
+    if ahora < final:
+        faltan = (final - ahora) / timedelta(hours=1)
+        return True, f"Resultado: sin fallos de momento ({por_mirar}); faltan {faltan:.0f} h"
+    alcanzado = [c for c in comparados if c is not None]
+    hasta = min(alcanzado) if alcanzado and len(alcanzado) == len(comparados) else None
+    if hasta is None or hasta < final:
+        if not comparados:
+            visto = "ninguno"
+        elif hasta is None:
+            visto = "no con todos los nodos"
+        else:
+            visto = f"solo hasta las {_cuando(hasta)}"
+        return False, (
+            f"Resultado: incompleto ({por_mirar}). Eventos comparados: {visto}. Con la ingesta en "
+            "marcha (si está parada, «docker start vigia-ingesta», sin reconstruirla: se perdería "
+            "su log), vuelve a lanzarlo sin --rapido"
+        )
+    return True, f"Resultado: sin fallos ({por_mirar})"

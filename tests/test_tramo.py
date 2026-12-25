@@ -12,6 +12,7 @@ from vigia.tramo import EventoWindows, FotoHora, Hallazgo
 DESDE = datetime(2026, 12, 25, tzinfo=UTC)
 HORA = timedelta(hours=1)
 MIN = timedelta(minutes=1)
+SEGUNDO = timedelta(seconds=1)
 
 
 def graves(hallazgos: Sequence[Hallazgo]) -> list[str]:
@@ -218,10 +219,12 @@ def test_las_vueltas_fallidas_no_son_latido() -> None:
     assert len(graves(tramo.revisar_latido(registros, DESDE, DESDE + 40 * MIN))) == 1
 
 
-def test_un_definitivo_parado_suspende_aunque_haya_vueltas() -> None:
+def test_un_definitivo_parado_hay_que_mirarlo_pero_no_suspende() -> None:
+    """La cadena puede tardar en dar los bloques por definitivos: la ingesta no tiene la culpa."""
     parado = log(*(vuelta(s) for s in range(0, 2_400, 60)))
-    [texto] = graves(tramo.revisar_definitivo(parado, DESDE, DESDE + 40 * MIN))
-    assert texto == "40 min sin avanzar desde las 25-12 00:00"
+    hallazgos = tramo.revisar_definitivo(parado, DESDE, DESDE + 40 * MIN)
+    assert not graves(hallazgos)
+    assert para_mirar(hallazgos) == ["40 min sin avanzar desde las 25-12 00:00"]
     avanza = log(*(vuelta(s, 74_000_000 + s // 300) for s in range(0, 2_400, 60)))
     assert tramo.revisar_definitivo(avanza, DESDE, DESDE + 40 * MIN) == []
     # Sin vueltas en medio, el rato ya lo cuenta el latido
@@ -233,7 +236,7 @@ def test_un_definitivo_parado_suspende_aunque_haya_vueltas() -> None:
 def test_el_definitivo_puede_estar_parado_30_min(minutos: int, cuantos: int) -> None:
     registros = log(*(vuelta(s, 1) for s in range(0, minutos * 60, 60)), vuelta(minutos * 60, 2))
     hallazgos = tramo.revisar_definitivo(registros, DESDE, DESDE + minutos * MIN)
-    assert len(graves(hallazgos)) == cuantos
+    assert len(para_mirar(hallazgos)) == cuantos
 
 
 def test_los_avisos_normales_de_cada_foto_no_cuentan() -> None:
@@ -572,3 +575,111 @@ def test_los_eventos_se_comparan_por_trozos_y_sin_saltarse_ninguno() -> None:
     assert pedidos == [(10, 17), (18, 25), (26, 30)]
     # El último trozo puede ser de un solo bloque
     assert tramo.comparar_eventos(del_nodo, de_la_bd, 10, 30, trozo=10) == (21, 3, 1)
+
+
+def test_se_compara_hasta_donde_haya_algo_definitivo() -> None:
+    # Un bloque por segundo; el 100 es el primero del tramo y el 3_700, el primero de después
+    inicio = int(DESDE.timestamp()) - 100
+    leer, _ = cadena({n: inicio + n for n in range(10_000)})
+    fin = DESDE + HORA
+
+    def rango(tope: int) -> tuple[int, int, datetime] | None:
+        return tramo.rango_a_comparar(leer, DESDE, fin, tope)
+
+    assert rango(99) is None
+    assert rango(100) == (100, 100, DESDE)
+    assert rango(1_000) == (100, 1_000, DESDE + 900 * SEGUNDO)
+    assert rango(3_699) == (100, 3_699, fin - SEGUNDO)
+    assert rango(3_700) == (100, 3_699, fin)
+    assert rango(5_000) == (100, 3_699, fin + 1_300 * SEGUNDO)
+
+
+FINAL = DESDE + 72 * HORA
+SUSPENDE = Hallazgo(True, "x")
+AVISA = Hallazgo(False, "y")
+
+
+def test_con_un_fallo_el_tramo_no_va_bien() -> None:
+    assert tramo.veredicto([SUSPENDE, AVISA], FINAL, FINAL + HORA, [FINAL]) == (
+        False,
+        "Resultado: 1 fallos (cosas que mirar: 1)",
+    )
+
+
+def test_a_medias_va_bien_de_momento_aunque_no_se_haya_comparado() -> None:
+    assert tramo.veredicto([AVISA], FINAL, DESDE + HORA, []) == (
+        True,
+        "Resultado: sin fallos de momento (cosas que mirar: 1); faltan 71 h",
+    )
+
+
+@pytest.mark.parametrize(
+    "comparados, visto",
+    [
+        ([], "ninguno"),
+        ([FINAL, None], "no con todos los nodos"),
+        ([FINAL + MIN, FINAL - SEGUNDO], "solo hasta las 27-12 23:59"),
+    ],
+)
+def test_terminado_no_se_da_por_bueno_sin_comparar_todos_los_eventos(
+    comparados: list[datetime | None], visto: str
+) -> None:
+    bien, linea = tramo.veredicto([AVISA], FINAL, FINAL, comparados)
+    assert not bien
+    assert linea.startswith("Resultado: incompleto (cosas que mirar: 1).")
+    assert f"Eventos comparados: {visto}." in linea
+    assert "docker start vigia-ingesta" in linea and "sin reconstruirla" in linea
+
+
+def test_terminado_y_comparado_entero_va_bien() -> None:
+    assert tramo.veredicto([AVISA], FINAL, FINAL, [FINAL, FINAL + MIN]) == (
+        True,
+        "Resultado: sin fallos (cosas que mirar: 1)",
+    )
+
+
+def test_un_hueco_que_empieza_dentro_del_tramo_se_mide_entero() -> None:
+    fin = DESDE + HORA
+    hasta_las_35 = [vuelta(s) for s in range(0, 35 * 60 + 1, 60)]
+    vuelve_a_las_9 = [vuelta(s) for s in range(9 * 3_600, 9 * 3_600 + 300, 60)]
+    registros = log(*hasta_las_35, *vuelve_a_las_9)
+    hallazgos = tramo.revisar_latido(registros, DESDE, fin, ahora=DESDE + 10 * HORA)
+    assert graves(hallazgos) == ["505 min sin vueltas desde las 25-12 00:35"]
+    # Si no ha vuelto, hasta ahora
+    hallazgos = tramo.revisar_latido(log(*hasta_las_35), DESDE, fin, ahora=DESDE + 70 * MIN)
+    assert graves(hallazgos) == ["35 min sin vueltas desde las 25-12 00:35"]
+
+
+def test_una_parada_hecha_ya_pasado_el_tramo_no_cuenta() -> None:
+    # La última vuelta, 150 s antes del final, que es lo que puede tardar una
+    registros = log(*(vuelta(s) for s in range(30, 3_451, 60)))
+    assert tramo.revisar_latido(registros, DESDE, DESDE + HORA, ahora=DESDE + 10 * HORA) == []
+
+
+def revision(momento: datetime) -> str:
+    return f"{momento:%Y-%m-%d %H:%M:%S} INFO    Mercados de Morpho: 1 ok"
+
+
+def arranques(*momentos: datetime) -> list[str]:
+    registros = tramo.leer_log("\n".join(map(revision, momentos)))
+    return graves(tramo.revisar_arranques(registros, DESDE, FINAL))
+
+
+def test_dos_revisiones_de_mercados_seguidas_delatan_un_arranque() -> None:
+    anterior = DESDE - 38 * MIN
+    assert arranques(anterior, anterior + 24 * HORA, anterior + 48 * HORA + MIN) == []
+    # Arrancó a las 15:00 del primer día, y desde ahí revisa a esa hora
+    assert arranques(anterior, DESDE + 15 * HORA, DESDE + 39 * HORA) == [
+        "La ingesta volvió a arrancar a las 25-12 15:00"
+    ]
+    # Lo de antes del tramo y lo de después no cuentan
+    assert arranques(DESDE - 30 * HORA, DESDE - 20 * HORA, DESDE + 4 * HORA) == []
+    assert arranques(FINAL - HORA, FINAL + HORA) == []
+
+
+def test_lo_apuntado_pasado_el_tramo_solo_se_ensena() -> None:
+    registros = log(fallida(3_660), fallida(3_720), fallida(3_780))
+    hallazgos = tramo.revisar_avisos(registros, DESDE + HORA)
+    assert not graves(hallazgos) and len(para_mirar(hallazgos)) == 1
+    # Lo de justo al final todavía es del tramo
+    assert graves(tramo.revisar_avisos(log((3_600, "ERROR", "Algo")), DESDE + HORA))

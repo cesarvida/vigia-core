@@ -5,7 +5,8 @@ Uso (desde la raíz de vigia-core, en el equipo donde corre la ingesta, con sus 
 
 ``--horas`` dice cuántas dura el tramo (72 por defecto) y ``--rapido`` se salta la comparación de
 los eventos con otros nodos, que tarda unos 10 minutos para 72 horas. Si el tramo no ha terminado,
-comprueba lo que lleva. Termina con error si hay algún fallo.
+comprueba lo que lleva. Termina con error si hay algún fallo o si, con el tramo ya terminado,
+quedan eventos sin comparar.
 """
 
 import argparse
@@ -22,6 +23,9 @@ from vigia.indexer.getlogs import NodosDeEventos
 from vigia.indexer.masiva import ESQUEMA
 from vigia.indexer.protocolos import PROTOCOLOS
 from vigia.tramo import EventoWindows, FotoHora, Hallazgo
+
+# Para ver en el log la revisión de mercados anterior al tramo
+_ANTES = timedelta(hours=25)
 
 _FOTOS = """
 SELECT date_trunc('hour', s.ts, 'UTC'), p.protocol, count(DISTINCT s.ts), min(s.ts),
@@ -101,19 +105,16 @@ def eventos_de_windows(desde: datetime, hasta: datetime) -> list[EventoWindows] 
 
 def comparar(
     con: Conexion, url: str, desde: datetime, hasta: datetime
-) -> tuple[list[Hallazgo], str]:
-    """Los eventos definitivos del tramo, contra los de un nodo público."""
+) -> tuple[list[Hallazgo], str, datetime | None]:
+    """Los eventos definitivos del tramo, contra los de un nodo público, y hasta qué hora llegan."""
     llamar = rpc.cliente_rpc(url, timeout=30, reintentos=4)
     leer = bloques.lector_rpc(llamar)
     tope = min(progreso.leer(con, progreso.eventos(p)) for p in PROTOCOLOS)
-    hora_tope = leer([tope])[tope]
-    if hora_tope < desde.timestamp():
-        return [Hallazgo(False, "Todavía no hay nada definitivo del tramo que comparar")], ""
-    primero = tramo.primer_bloque_desde(leer, int(desde.timestamp()), tope)
-    if hora_tope < hasta.timestamp():
-        ultimo = tope
-    else:
-        ultimo = tramo.primer_bloque_desde(leer, int(hasta.timestamp()), tope) - 1
+    rango = tramo.rango_a_comparar(leer, desde, hasta, tope)
+    if rango is None:
+        sin_nada = Hallazgo(False, "Todavía no hay nada definitivo del tramo que comparar")
+        return [sin_nada], "", None
+    primero, ultimo, comparado = rango
     filtro = {c: t for p in PROTOCOLOS.values() for c, t in p.filtro(llamar).items()}
     temas = sorted({bytes.fromhex(t[2:]) for temas in filtro.values() for t in temas})
     nodo = NodosDeEventos([llamar])
@@ -135,11 +136,11 @@ def comparar(
     if faltan or sobran or not total:
         texto = f"{total:,} en el nodo, faltan {faltan:,} y sobran {sobran:,}"
         hallazgos.append(Hallazgo(True, texto))
-    if hora_tope + 60 < hasta.timestamp():
-        cuando = f"{datetime.fromtimestamp(hora_tope, UTC):%d-%m %H:%M}"
+    if comparado + timedelta(seconds=60) < hasta:
+        cuando = f"{comparado:%d-%m %H:%M}"
         texto = f"Solo comparados {total:,}, hasta las {cuando}: lo demás aún no es definitivo"
         hallazgos.append(Hallazgo(False, texto))
-    return hallazgos, f"{total:,} iguales (bloques {primero:,} a {ultimo:,})"
+    return hallazgos, f"{total:,} iguales (bloques {primero:,} a {ultimo:,})", comparado
 
 
 def informar(seccion: str, hallazgos: Sequence[Hallazgo], bien: str) -> Sequence[Hallazgo]:
@@ -179,8 +180,8 @@ def main() -> None:
         con.execute("SET default_transaction_read_only = on")
         guardadas = fotos(con, desde, final)
         # El log, después de las fotos: cada una se apunta en él justo después de guardarse
-        registros = tramo.leer_log(docker_log("vigia-ingesta", desde))
-        del_tramo = [r for r in registros if r.hora <= hasta + tramo.MARGEN_FOTO]
+        registros = tramo.leer_log(docker_log("vigia-ingesta", desde - _ANTES))
+        del_tramo = [r for r in registros if desde <= r.hora <= hasta + tramo.MARGEN_FOTO]
         con_foto = f"{len(horas)} horas, los dos protocolos" if horas else "aún no toca ninguna"
         vistos += informar("Fotos", tramo.revisar_fotos(guardadas, horas), con_foto)
         vistos += informar(
@@ -188,7 +189,7 @@ def main() -> None:
         )
         vistos += informar(
             "Latido",
-            tramo.revisar_latido(registros, desde, hasta, suspensiones),
+            tramo.revisar_latido(registros, desde, hasta, suspensiones, ahora),
             "sin huecos en el log",
         )
         vistos += informar(
@@ -196,7 +197,14 @@ def main() -> None:
             tramo.revisar_definitivo(registros, desde, hasta),
             "nunca ha estado parado",
         )
-        vistos += informar("Avisos", tramo.revisar_avisos(del_tramo), "ninguno fuera de lo normal")
+        vistos += informar(
+            "Arranques",
+            tramo.revisar_arranques(registros, desde, final),
+            "ninguno dentro del tramo que conste en el log",
+        )
+        vistos += informar(
+            "Avisos", tramo.revisar_avisos(del_tramo, final), "ninguno fuera de lo normal"
+        )
         vistos += informar(
             "Contenedores",
             tramo.revisar_contenedores(inspeccion, desde, final, ahora),
@@ -218,24 +226,24 @@ def main() -> None:
             else tramo.revisar_windows(eventos)
         )
         vistos += informar("Windows", windows, "ni reinicios, ni suspensiones, ni desenchufes")
+        comparados: list[datetime | None] = []
         for url in () if args.rapido else config.NODOS_DE_EVENTOS:
             seccion = f"Eventos ({url.removeprefix('https://')})"
             try:
-                hallazgos, bien = comparar(con, url, desde, hasta)
+                hallazgos, bien, comparado = comparar(con, url, desde, hasta)
             except (RuntimeError, ValueError) as e:
-                hallazgos, bien = [Hallazgo(True, f"No se han podido comparar: {e}")], ""
+                fallo = Hallazgo(False, f"No se han podido comparar: {e}")
+                hallazgos, bien, comparado = [fallo], "", None
+            comparados.append(comparado)
             vistos += informar(seccion, hallazgos, bien)
 
     print("CU     Se miran en el panel de Alchemy, día a día: menos de 150.000 (lo normal, 45.000)")
     if args.rapido:
         print("       Sin comparar los eventos: falta lanzarlo sin --rapido")
-    fallos = sum(h.grave for h in vistos)
-    por_mirar = f"cosas que mirar: {len(vistos) - fallos}"
-    if fallos:
-        sys.exit(f"Resultado: {fallos} fallos ({por_mirar})")
-    faltan = (final - ahora) / timedelta(hours=1)
-    quedan = f"; faltan {faltan:.0f} h" if faltan > 0 else ""
-    print(f"Resultado: sin fallos ({por_mirar}){quedan}")
+    bien_ido, linea = tramo.veredicto(vistos, final, ahora, comparados)
+    if not bien_ido:
+        sys.exit(linea)
+    print(linea)
 
 
 if __name__ == "__main__":
