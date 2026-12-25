@@ -3,10 +3,16 @@
 Uso (desde la raíz de vigia-core):
     uv run --env-file .env python scripts/informe_calidad.py [AAAA-MM-DD]
 
-Sin fecha, el de ayer (UTC). Comprueba que nuestros eventos de ese día explican, a la unidad, lo que
-ha cambiado en los contratos de Morpho Blue y Aave V3 (``vigia.calidad``). Vale para cualquier día
-pasado, pero hace falta un nodo que guarde el estado antiguo (Alchemy). Si algo no cuadra, termina
-con error.
+Sin fecha, el de ayer (UTC). Comprueba (``vigia.calidad``):
+
+- que nuestros eventos de ese día explican, a la unidad, lo que ha cambiado en los contratos de
+  Morpho Blue y Aave V3;
+- que el HF de 200 posiciones de la foto completa del día (la mitad, de las que están al borde) es
+  el de los contratos, con menos de un 0,1 % de diferencia. Los días anteriores a la primera foto se
+  quedan sin este control.
+
+Vale para cualquier día pasado, pero hace falta un nodo que guarde el estado antiguo (Alchemy). Si
+algo no cuadra, termina con error.
 """
 
 import sys
@@ -35,7 +41,9 @@ def main() -> None:
         except ValueError:
             sys.exit(f"Los eventos guardados no llegan al final del {fecha:%d-%m-%Y} (UTC)")
         print(f"Calidad del {fecha:%d-%m-%Y} (bloques {d.antes + 1:,} a {d.ultimo:,})", flush=True)
-        controles = calidad.conciliar(con, llamar, d)
+        controles = calidad.revisar(con, llamar, d)
+        if not calidad.hay_fotos(con, d):
+            print("Ese día aún no se hacían fotos: no se comprueba el HF")
     for c in controles:
         print(f"{'BIEN ' if c.bien else 'FALLO'}  {c.nombre}: {c.revisados:,} revisados")
         for fallo in c.fallos[:EJEMPLOS]:
