@@ -149,3 +149,10 @@ def test_se_guardan_las_14_ultimas(tmp_path: Path) -> None:
     antiguas = [f"2026-12-{d:02d}" for d in range(1, 15)]
     r = ejecutar(tmp_path, "2026-12-25T10:00:00", ya_hay=antiguas)
     assert r.copias == [*antiguas[1:], "2026-12-25"]
+
+
+def test_los_precios_no_van_en_la_copia_ni_sus_trozos(tmp_path: Path) -> None:
+    """``--exclude-table-data`` a secas dejaría fuera la tabla, que está vacía, y no sus trozos."""
+    ejecutar(tmp_path, "2026-12-25T10:00:00")
+    pedido = (tmp_path / "prueba" / "volcados").read_text(encoding="utf-8").split()
+    assert "--exclude-table-data-and-children=public.prices" in pedido

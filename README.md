@@ -94,17 +94,18 @@ Con los datos dentro:
 | Cuántas posiciones con deuda hay, por tamaño y por factor de salud | `scripts/contar_posiciones.py` |
 | Qué mercados de Morpho son de fiar y cuánto deben | `scripts/revisar_mercados.py` |
 | Los 10 colaterales con más deuda de cada trimestre desde enero de 2025, incluidos los que ya no se usan (unos 10 minutos) | `scripts/colaterales.py` |
+| Velas de 5 minutos de Coinbase y Binance desde enero de 2025, sin cuenta (unos 10 minutos la primera vez; después sigue por donde iba) | `scripts/velas.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
 
 ### Copias de seguridad
 
-El servicio `copias` guarda una al día en `data/copias` y conserva las 14 últimas. No incluye los eventos, que se pueden volver a descargar. Para recuperar una, siempre en una base de datos nueva:
+El servicio `copias` guarda una al día en `data/copias` y conserva las 14 últimas. No incluye los eventos ni los precios, que se pueden volver a descargar. Para recuperar una, siempre en una base de datos nueva:
 
 ```bash
 docker compose --profile directo exec copias sh /db/restaurar.sh vigia_2026-12-09.dump vigia_nueva
 ```
 
-Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4. Una copia en el mismo disco no protege si se rompe el disco: guárdala también en otro sitio.
+Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4. Los precios se recuperan con `scripts/velas.py`. Una copia en el mismo disco no protege si se rompe el disco: guárdala también en otro sitio.
 
 ## Estructura
 

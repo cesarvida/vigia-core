@@ -2,7 +2,8 @@
 # Copia de seguridad de la base de datos en /copias.
 # Uso: copiar.sh (una copia) o copiar.sh diaria (una al día, sin parar nunca)
 #
-# No incluye los eventos (29 GB) ni lo que sale de ellos: se vuelve a descargar y a calcular.
+# No incluye los eventos (29 GB) ni lo que sale de ellos, ni los precios: se vuelve a descargar y a
+# calcular. Los precios se guardan en trozos de 7 días, que son tablas aparte: de ahí «and-children».
 # Se guardan las 14 últimas copias, una por día.
 set -eu
 cd "${DIR_COPIAS:-/copias}" # otra carpeta solo la usan los tests
@@ -17,7 +18,8 @@ copiar() {
     --exclude-table-data=morpho.market_state \
     --exclude-table-data=aave.position_state \
     --exclude-table-data=aave.collateral_state \
-    --exclude-table-data=aave.emode_state &&
+    --exclude-table-data=aave.emode_state \
+    --exclude-table-data-and-children=public.prices &&
     pg_restore --list copia.tmp >/dev/null && # ¿se puede leer?
     mv copia.tmp "$archivo" &&
     # Si no se puede borrar una antigua, la de hoy está hecha igual
