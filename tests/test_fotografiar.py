@@ -751,13 +751,46 @@ def test_la_foto_que_hace_la_ingesta(con: Conexion) -> None:
     def nodo_de_eventos(llamadas: Sequence[Llamada]) -> list[Respuesta]:
         raise AssertionError("la foto no usa los nodos de eventos")
 
+    ahora = [0.0]
     ingesta = directo.Ingesta(
         "",
         getlogs.NodosDeEventos([nodo_de_eventos]),
         lambda: nodo(contratos()),
+        lambda: ahora[0],
         defillama=defillama(),
     )
-    ingesta.definitivo, ingesta.definitivo_ts = BLOQUE_MORPHO, HORAS[BLOQUE_MORPHO]
-    ingesta._fotografiar(con)
+    foto = directo._Foto(BLOQUE_MORPHO, HORAS[BLOQUE_MORPHO], atrasada=False)
+    # Con los saldos de cada protocolo en un bloque distinto, sería la foto de otra hora
+    assert ingesta._fotografiar(con, foto) is False
+    assert guardadas(con) == []
+    AP.avanzar(con, BLOQUE_MORPHO)
+    ahora[0] += directo.REINTENTO_FOTO
+    ingesta._fotografiar(con, foto)
     assert [fila[0] for fila in guardadas(con)] == ["0x" + ANA.hex(), "0x" + LUIS.hex()]
     assert progreso.leer(con, progreso.FOTOS) == BLOQUE_MORPHO
+
+
+def test_una_foto_atrasada_no_avisa_de_que_es_vieja(
+    con: Conexion, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    historia(con)
+    tarde = HORAS[BLOQUE_AAVE] + 40 * 3_600
+    fotografiar.tomar(
+        con, nodo(contratos()), cliente=defillama(), ahora=lambda: tarde, atrasada=True
+    )
+    assert "Foto recuperada: la de hace 40 h" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_se_puede_recuperar_una_hora_de_un_trozo_ya_comprimido(con: Conexion) -> None:
+    """Tras semanas apagado, TimescaleDB puede haber comprimido ya el trozo donde va la foto."""
+    guardada(con, DIA + HORA, 500.0, 5.0)
+    con.execute("SELECT compress_chunk(t) FROM show_chunks('positions_snapshot') AS t")
+    guardada(con, DIA + 2 * HORA, 500.0, 5.0)
+    assert fotografiar.ultima_hora(con) == (DIA + 2 * HORA) // HORA
+    assert con.execute("SELECT count(*) FROM positions_snapshot").fetchone() == (4,)
+
+
+def test_sin_fotos_no_hay_ultima_hora(con: Conexion) -> None:
+    assert fotografiar.ultima_hora(con) is None

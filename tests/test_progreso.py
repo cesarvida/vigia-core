@@ -26,6 +26,10 @@ def test_cuanto_puede_llevar_parado_cada_proceso(con: Conexion) -> None:
     ]
     parados = {"eventos.morpho", progreso.FOTOS, progreso.REVISION}
     assert {e.proceso for e in estados if e.parado} == parados
+    assert {e.proceso for e in progreso.parados(estados, recuperando=False)} == parados
+    # Recuperando fotos, los mercados no se revisan a propósito
+    sin_revision = parados - {progreso.REVISION}
+    assert {e.proceso for e in progreso.parados(estados, recuperando=True)} == sin_revision
 
 
 def test_anotar_pone_el_retraso_a_cero(con: Conexion) -> None:

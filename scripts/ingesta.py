@@ -4,10 +4,14 @@ Uso (desde la raíz de vigia-core, con el histórico ya cargado):
     uv run --env-file .env python scripts/ingesta.py [--cada SEGUNDOS] [--una-vez]
 
 También funciona como servicio, con reinicio automático: docker compose --profile directo up -d
-Si se para unas horas o unos días, al volver descarga lo que falte.
 
 También hace las fotos del HF: una por cada hora de la cadena, de las posiciones que deben 100 $ o
-más, y la primera de cada día, de todas. Las horas en que está parada se quedan sin foto.
+más, y la primera de cada día, de todas.
+
+El equipo no tiene que estar siempre encendido. Si la ingesta se para unas horas o unas semanas, al
+volver descarga los eventos que falten y recupera las fotos de cada hora, una por vuelta y sin
+esperar entre ellas: unos 20 s cada una, así que un día parado son unos 10 minutos. Para saber por
+dónde va: scripts/estado.py.
 """
 
 import argparse
@@ -34,11 +38,13 @@ def main() -> None:
         ingesta.vuelta()
         return
     while True:
+        quedan_atrasadas = False
         try:
-            ingesta.vuelta()
+            quedan_atrasadas = ingesta.vuelta()
         except Exception:  # pase lo que pase, a la vuelta siguiente se vuelve a intentar
             log.exception("La vuelta ha fallado")
-        time.sleep(args.cada)
+        if not quedan_atrasadas:
+            time.sleep(args.cada)
 
 
 if __name__ == "__main__":

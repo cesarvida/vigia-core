@@ -315,6 +315,12 @@ def guardar(con: Conexion, lista: Sequence[Foto]) -> int:
     return nuevas
 
 
+def ultima_hora(con: Conexion) -> int | None:
+    """La hora de la cadena (Unix // 3600) de la foto más reciente, o None si no hay ninguna."""
+    [(ultima,)] = con.execute("SELECT max(ts) FROM positions_snapshot").fetchall()
+    return None if ultima is None else int(ultima.timestamp()) // 3600
+
+
 def toca(con: Conexion, ts: int) -> float | None:
     """Qué foto falta cuando los saldos llegan hasta la hora Unix ``ts``.
 
@@ -322,8 +328,8 @@ def toca(con: Conexion, ts: int) -> float | None:
     cada día, de todos (devuelve 0). None si la de esa hora ya está. Lo mira en la propia tabla: así
     un reinicio no repite ninguna, y una foto hecha a mano también cuenta.
     """
-    [(ultima,)] = con.execute("SELECT max(ts) FROM positions_snapshot").fetchall()
-    if ultima is not None and ultima.timestamp() // 3600 >= ts // 3600:
+    ultima = ultima_hora(con)
+    if ultima is not None and ultima >= ts // 3600:
         return None
     hoy = datetime.fromtimestamp(ts - ts % 86_400, UTC)
     # Solo las fotos completas tienen deudas por debajo del mínimo
@@ -340,12 +346,19 @@ def tomar(
     minimo_usd: float = MINIMO_CADA_HORA,
     cliente: ClienteDefiLlama | None = None,
     ahora: Callable[[], float] = time.time,
+    atrasada: bool = False,
 ) -> int:
-    """Hace una foto de las posiciones que deben ``minimo_usd`` o más. Devuelve las nuevas."""
+    """Hace una foto de las posiciones que deben ``minimo_usd`` o más. Devuelve las nuevas.
+
+    Con ``atrasada``, la ingesta ya sabe que es vieja (una hora que se recupera, o la primera al
+    encender) y no pregunta si está parada.
+    """
     de_morpho, de_aave = leer(con)
     tanda = calcular(de_morpho, de_aave, llamar, cliente)
     retraso = ahora() - tanda.ts
-    if retraso > RETRASO_MAXIMO_FOTO:
+    if atrasada:
+        log.info("Foto recuperada: la de hace %.0f h", retraso / 3600)
+    elif retraso > RETRASO_MAXIMO_FOTO:
         log.error("La foto es de hace %.0f min: ¿está parada la ingesta?", retraso / 60)
     elegidas = con_deuda_desde(tanda.fotos, minimo_usd)
     nuevas = guardar(con, elegidas)

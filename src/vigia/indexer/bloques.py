@@ -49,6 +49,22 @@ def ultimo_definitivo(llamar: LlamarLote) -> tuple[int, int]:
     return int(bloque["number"], 16), int(bloque["timestamp"], 16)
 
 
+def primer_bloque_desde(leer: LectorMarcas, momento: int, ultimo: int) -> int:
+    """El primer bloque con hora Unix ``momento`` o posterior, por bisección hasta ``ultimo``."""
+    hora_ultimo = leer([ultimo])[ultimo]
+    if hora_ultimo < momento:
+        raise ValueError(f"El bloque {ultimo:,} es anterior al momento buscado")
+    # No ha habido nunca más de 10 bloques por segundo: no hace falta buscar más atrás
+    bajo, alto = max(ultimo - (hora_ultimo - momento) * 10 - 10, 0), ultimo
+    while bajo < alto:
+        medio = (bajo + alto) // 2
+        if leer([medio])[medio] < momento:
+            bajo = medio + 1
+        else:
+            alto = medio
+    return bajo
+
+
 def _rejilla(desde: int, hasta: int, paso: int) -> list[int]:
     """Bloques de ``desde`` a ``hasta`` cada ``paso``, incluyendo siempre ``hasta``."""
     bloques = list(range(desde, hasta, paso))

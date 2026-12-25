@@ -98,3 +98,35 @@ def test_bloque_que_no_existe_da_error(respuesta: Respuesta) -> None:
         B.lector_rpc(llamar)([10])
     with pytest.raises(RuntimeError, match="bloque definitivo"):
         B.ultimo_definitivo(llamar)
+
+
+def cadena(horas: dict[int, int]) -> tuple[B.LectorMarcas, list[int]]:
+    """Un nodo cuyo bloque ``n`` tiene la hora ``horas[n]``, y los bloques que se le piden."""
+    pedidos: list[int] = []
+
+    def leer(numeros: Sequence[int]) -> dict[int, int]:
+        pedidos.extend(numeros)
+        return {n: horas[n] for n in numeros}
+
+    return leer, pedidos
+
+
+def test_se_encuentra_el_primer_bloque_de_un_momento() -> None:
+    # Bloques de 2 s hasta el 500 y de 0,2 s después, como cuando Base cambió de ritmo
+    horas = {n: n * 2 if n < 500 else 1_000 + (n - 500) // 5 for n in range(2_000)}
+    leer, pedidos = cadena(horas)
+    for momento in (0, 7, 998, 1_000, 1_001, 1_299):
+        esperado = next(n for n in range(2_000) if horas[n] >= momento)
+        assert B.primer_bloque_desde(leer, momento, 1_999) == esperado
+    pedidos.clear()
+    B.primer_bloque_desde(leer, 1_290, 1_999)
+    assert len(pedidos) <= 10 and min(pedidos) >= 1_999 - (1_299 - 1_290) * 10 - 10
+    # Con 10 bloques por segundo, lo más rápido que se da por posible, también
+    rapida, _ = cadena({n: n // 10 for n in range(2_000)})
+    assert B.primer_bloque_desde(rapida, 100, 1_999) == 1_000
+
+
+def test_no_se_puede_buscar_un_momento_que_aun_no_ha_llegado() -> None:
+    leer, _ = cadena({10: 100})
+    with pytest.raises(ValueError, match="anterior"):
+        B.primer_bloque_desde(leer, 101, 10)

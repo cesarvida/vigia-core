@@ -1,5 +1,6 @@
 """Hasta qué bloque ha llegado cada proceso (tabla ``progress``)."""
 
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import NamedTuple
 
@@ -80,6 +81,14 @@ def estados(con: Conexion) -> list[Estado]:
         (BASE,),
     )
     return [Estado(*fila) for fila in filas]
+
+
+def parados(todos: Sequence[Estado], recuperando: bool) -> list[Estado]:
+    """Los que llevan parados más de lo suyo.
+
+    Recuperando fotos perdidas, los mercados no se revisan a propósito: no cuentan.
+    """
+    return [e for e in todos if e.parado and not (recuperando and e.proceso == REVISION)]
 
 
 def borrar(con: Conexion, proceso: str) -> None:

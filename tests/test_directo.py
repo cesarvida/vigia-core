@@ -16,6 +16,7 @@ from vigia import progreso
 from vigia.bd import Conexion
 from vigia.indexer import (
     aave_posiciones,
+    bloques,
     carga,
     directo,
     fotografiar,
@@ -260,19 +261,37 @@ def test_pase_lo_que_pase_se_guarda_la_cadena_buena(
 # ------------------------------------------------------------------------------------ las vueltas
 
 
+DIA = 20_000 * 86_400  # las 00:00 UTC de un día
+HORA = 3_600
+
+
 class NodoFalso:
-    """Solo sabe cuál es el último bloque definitivo."""
+    """Solo sabe de bloques: cuál es el último definitivo y qué hora tiene cada uno."""
 
     def __init__(self) -> None:
         self.definitivo = 1
-        self.ts = 1  # la hora Unix de ese bloque
+        self.marcas = {0: 0, 1: DIA}  # bloque → hora Unix; sin apuntar, la del anterior apuntado
         self.caido = False
+
+    @property
+    def ts(self) -> int:
+        """La hora Unix del último bloque definitivo."""
+        return self.marca(self.definitivo)
+
+    @ts.setter
+    def ts(self, hora: int) -> None:
+        self.marcas[self.definitivo] = hora
+
+    def marca(self, bloque: int) -> int:
+        return self.marcas[max(b for b in self.marcas if b <= bloque)]
 
     def __call__(self, llamadas: Sequence[Llamada]) -> list[Respuesta]:
         assert [m for m, _ in llamadas] == ["eth_getBlockByNumber"]
         if self.caido:
             raise RuntimeError("Ningún nodo respondió")
-        return [{"result": {"number": hex(self.definitivo), "timestamp": hex(self.ts)}}]
+        [(_, params)] = llamadas
+        bloque = self.definitivo if params[0] == "finalized" else int(params[0], 16)
+        return [{"result": {"number": hex(bloque), "timestamp": hex(self.marca(bloque))}}]
 
 
 @pytest.fixture
@@ -285,7 +304,7 @@ def crear(
         monkeypatch.setattr(f"vigia.indexer.aave_reservas.{funcion}", lambda *_: 0)
     monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", lambda *_: [])
     # Las fotos tienen sus tests más abajo
-    monkeypatch.setattr("vigia.indexer.fotografiar.tomar", lambda *_: 0)
+    monkeypatch.setattr("vigia.indexer.fotografiar.tomar", lambda *_, **__: 0)
     empezar(con_confirmada)
 
     def nueva(
@@ -294,9 +313,10 @@ def crear(
         reloj: Callable[[], float],
         fabrica: Callable[[], LlamarLote] | None = None,
         defillama: ClienteDefiLlama | None = None,
+        pared: Callable[[], float] = lambda: 0.0,
     ) -> directo.Ingesta:
         eventos = getlogs.NodosDeEventos([CadenaFalsa(cadena)])
-        return directo.Ingesta(url_bd, eventos, fabrica or (lambda: nodo), reloj, defillama)
+        return directo.Ingesta(url_bd, eventos, fabrica or (lambda: nodo), reloj, defillama, pared)
 
     return nueva
 
@@ -408,9 +428,6 @@ def test_si_hay_contratos_nuevos_las_reglas_se_leen_enseguida(
 
 # -------------------------------------------------------------------------------------- las fotos
 
-DIA = 20_000 * 86_400  # las 00:00 UTC de un día
-HORA = 3_600
-
 
 @pytest.fixture
 def fotos_hechas(
@@ -422,10 +439,13 @@ def fotos_hechas(
     """
     hechas: list[float] = []
 
-    def tomar(con: Conexion, llamar: LlamarLote, minimo_usd: float, *_: object) -> int:
+    def tomar(
+        con: Conexion, llamar: LlamarLote, minimo_usd: float, *_: object, **__: object
+    ) -> int:
         hechas.append(minimo_usd)
-        [r] = llamar([("eth_getBlockByNumber", ["finalized", False])])
-        bloque, ts = int(r["result"]["number"], 16), int(r["result"]["timestamp"], 16)
+        bloque = progreso.leer(con, morpho_posiciones.ESTADO)  # como la de verdad
+        [r] = llamar([("eth_getBlockByNumber", [hex(bloque), False])])
+        ts = int(r["result"]["timestamp"], 16)
         deudas = [500.0] if minimo_usd else [500.0, 5.0]  # la completa lleva además las pequeñas
         return fotografiar.guardar(
             con,
@@ -483,7 +503,7 @@ def test_si_la_foto_falla_los_eventos_siguen_y_se_reintenta_cada_vez_mas_tarde(
     """Cada intento gasta unidades de Alchemy: con un fallo largo, como mucho uno por hora."""
     intentos, ahora = [], [0.0]
 
-    def tomar(*_: object) -> int:
+    def tomar(*_: object, **__: object) -> int:
         intentos.append(ahora[0])
         raise fallo
 
@@ -505,7 +525,7 @@ def test_tras_una_foto_que_sale_bien_el_reintento_vuelve_a_cinco_minutos(
     sale_mal = [True, True, False, True, False]
     intentos, ahora = [], [0.0]
 
-    def tomar(*_: object) -> int:
+    def tomar(*_: object, **__: object) -> int:
         intentos.append(ahora[0])
         if sale_mal[len(intentos) - 1]:
             raise RuntimeError("corte")
@@ -527,7 +547,7 @@ def test_la_foto_va_despues_de_sumar_los_saldos_y_revisar_los_mercados(
     """Antes, saldría con los saldos de la hora anterior, o sin mercados de Morpho."""
     pasos: list[tuple[object, ...]] = []
 
-    def tomar(con: Conexion, *_: object) -> int:
+    def tomar(con: Conexion, *_: object, **__: object) -> int:
         estados = (morpho_posiciones.ESTADO, aave_posiciones.ESTADO)
         pasos.append(("foto", *(progreso.leer(con, p) for p in estados)))
         return 0
@@ -537,7 +557,7 @@ def test_la_foto_va_despues_de_sumar_los_saldos_y_revisar_los_mercados(
         return []
 
     nodo = NodoFalso()
-    nodo.definitivo, nodo.ts = 2, DIA
+    nodo.definitivo, nodo.marcas = 2, {0: 0, 2: DIA}  # las 00:00 empiezan en el bloque 2
     ingesta = crear([[], [11], [21]], nodo, lambda: 0.0)
     monkeypatch.setattr("vigia.indexer.fotografiar.tomar", tomar)
     monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", revisar)
@@ -596,7 +616,7 @@ def test_solo_un_fallo_no_previsto_deja_la_traza(
     fallo: Exception,
     con_traza: bool,
 ) -> None:
-    def tomar(*_: object) -> int:
+    def tomar(*_: object, **__: object) -> int:
         raise fallo
 
     ingesta = crear([[], []], NodoFalso(), lambda: 0.0)
@@ -654,7 +674,7 @@ def test_una_foto_que_tarda_demasiado_se_deja(
         ahora[0] += 100  # cada llamada tarda 100 s
         return [{"result": "0x"}]
 
-    def tomar(con: Conexion, llamar: LlamarLote, *_: object) -> int:
+    def tomar(con: Conexion, llamar: LlamarLote, *_: object, **__: object) -> int:
         for _vez in range(20):
             llamar([("eth_call", [])])
         return 0
@@ -744,7 +764,7 @@ def test_defillama_lento_tambien_se_corta_en_el_plazo(
 
     if lectura == "foto":
         monkeypatch.setattr(
-            "vigia.indexer.fotografiar.tomar", lambda _con, _llamar, _minimo, c: insiste(c)
+            "vigia.indexer.fotografiar.tomar", lambda _con, _llamar, _minimo, c, **__: insiste(c)
         )
     else:
         monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", lambda _con, _llamar, c: insiste(c))
@@ -759,7 +779,7 @@ def test_sin_ninguna_foto_buena_el_healthcheck_tambien_avisa(
     con_confirmada: Conexion,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def tomar(*_: object) -> int:
+    def tomar(*_: object, **__: object) -> int:
         raise RuntimeError("corte")
 
     ahora = [0.0]
@@ -787,7 +807,7 @@ def test_una_llamada_que_acaba_pasado_el_plazo_no_tira_la_foto(
         ahora[0] += 100
         return [{"result": "0x"}]
 
-    def tomar(con: Conexion, llamar: LlamarLote, *_: object) -> int:
+    def tomar(con: Conexion, llamar: LlamarLote, *_: object, **__: object) -> int:
         for _vez in range(4):  # la última empieza a los 300 s y acaba a los 400
             llamar([("eth_call", [])])
         return 0
@@ -811,11 +831,12 @@ def test_cada_lectura_pide_un_nodo_nuevo(
 
     ingesta = crear([[], [], []], nodo, lambda: ahora[0], fabrica)
     ingesta.vuelta()
-    assert pedidos == [0] * 4  # bloque definitivo, reglas, revisión de mercados y foto
-    nodo.definitivo, nodo.ts = 2, HORA
+    # bloque definitivo, reglas, bloque de la hora, revisión de mercados y foto
+    assert pedidos == [0] * 5
+    nodo.definitivo, nodo.ts = 2, DIA + HORA
     ahora[0] += directo.CADA_DEFINITIVO
     ingesta.vuelta()
-    assert pedidos == [0] * 4 + [directo.CADA_DEFINITIVO] * 2  # bloque definitivo y foto
+    assert pedidos == [0] * 5 + [directo.CADA_DEFINITIVO] * 3  # definitivo, bloque y foto
 
 
 def test_la_ingesta_usa_defillama_con_sus_reintentos() -> None:
@@ -824,3 +845,252 @@ def test_la_ingesta_usa_defillama_con_sus_reintentos() -> None:
     nodo = NodoFalso()
     ingesta = directo.Ingesta("", getlogs.NodosDeEventos([nodo]), lambda: nodo)
     assert ingesta.defillama.reintentos == 5
+
+
+# ----------------------------------------------------------------------- tras un parón del equipo
+
+
+def saldos_en(con: Conexion) -> tuple[int, int]:
+    estados = (morpho_posiciones.ESTADO, aave_posiciones.ESTADO)
+    morpho, aave = (progreso.leer(con, estado) for estado in estados)
+    return morpho, aave
+
+
+@pytest.fixture
+def parado_tres_horas(
+    crear: Callable[..., directo.Ingesta],
+    fotos_hechas: list[float],
+    con_confirmada: Conexion,
+) -> tuple[NodoFalso, list[list[int]]]:
+    """Una foto a las 00 y después el equipo apagado hasta las 03: faltan la 01, la 02 y la 03.
+
+    Las horas empiezan en los bloques 3, 5 y 7.
+    """
+    nodo = NodoFalso()
+    cadena: list[list[int]] = [[] for _ in range(10)]
+    crear(cadena, nodo, lambda: 0.0).vuelta()
+    assert saldos_en(con_confirmada) == (1, 1)
+    nodo.marcas |= {3: DIA + HORA + 1, 5: DIA + 2 * HORA + 2, 7: DIA + 3 * HORA + 3}
+    nodo.marcas[9] = DIA + 3 * HORA + 500
+    nodo.definitivo = 9
+    fotos_hechas.clear()
+    return nodo, cadena
+
+
+def test_tras_un_paron_se_recupera_la_foto_de_cada_hora_en_su_primer_bloque(
+    crear: Callable[..., directo.Ingesta],
+    parado_tres_horas: tuple[NodoFalso, list[list[int]]],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Y los mercados se revisan al acabar: antes, las horas pasadas saldrían filtradas con lo que
+    se sabe hoy, justo las previas a las liquidaciones."""
+    nodo, cadena = parado_tres_horas
+    revisiones: list[int] = []
+
+    def revisar(con: Conexion, *_: object) -> list[object]:
+        revisiones.append(progreso.leer(con, morpho_posiciones.ESTADO))
+        return []
+
+    monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", revisar)
+    ingesta = crear(cadena, nodo, lambda: 0.0)  # al encender arranca de nuevo
+
+    assert ingesta.vuelta() is True
+    assert (saldos_en(con_confirmada), revisiones) == ((3, 3), [])
+    assert ingesta.vuelta() is True
+    assert (saldos_en(con_confirmada), revisiones) == ((5, 5), [])
+    assert ingesta.vuelta() is False  # la de las 03 ya es la de la hora actual
+    assert (saldos_en(con_confirmada), revisiones) == ((7, 7), [7])
+    assert ingesta.vuelta() is False
+    assert saldos_en(con_confirmada) == (9, 9)  # sin fotos pendientes, hasta los eventos
+    momentos = con_confirmada.execute("SELECT DISTINCT ts FROM positions_snapshot ORDER BY ts")
+    assert [int(t.timestamp()) - DIA for (t,) in momentos] == [
+        0,
+        HORA + 1,
+        2 * HORA + 2,
+        3 * HORA + 3,
+    ]
+
+
+def test_si_una_foto_atrasada_falla_los_saldos_la_esperan_y_el_bucle_descansa(
+    crear: Callable[..., directo.Ingesta],
+    parado_tres_horas: tuple[NodoFalso, list[list[int]]],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    nodo, cadena = parado_tres_horas
+    ahora = [0.0]
+
+    def tomar(*_: object, **__: object) -> int:
+        raise RuntimeError("corte")
+
+    monkeypatch.setattr("vigia.indexer.fotografiar.tomar", tomar)
+    ingesta = crear(cadena, nodo, lambda: ahora[0])
+    for _ in range(360):  # seis horas fallando
+        assert ingesta.vuelta() is False
+        assert saldos_en(con_confirmada) == (3, 3)
+        ahora[0] += 60
+    niveles = [r.levelname for r in caplog.records if "la foto" in r.getMessage()]
+    assert niveles[: directo.FALLOS_GRAVES - 1] == ["WARNING"] * (directo.FALLOS_GRAVES - 1)
+    assert set(niveles[directo.FALLOS_GRAVES - 1 :]) == {"ERROR"}
+
+
+def test_si_no_se_sabe_el_bloque_de_la_hora_los_saldos_no_se_mueven(
+    crear: Callable[..., directo.Ingesta],
+    parado_tres_horas: tuple[NodoFalso, list[list[int]]],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sumados más allá, ya no se podría hacer la foto de esa hora. Los eventos sí entran."""
+    nodo, cadena = parado_tres_horas
+    ahora = [0.0]
+    buscar = bloques.primer_bloque_desde
+
+    def falla(*_: object) -> int:
+        raise RuntimeError("el nodo no contesta")
+
+    monkeypatch.setattr(bloques, "primer_bloque_desde", falla)
+    ingesta = crear(cadena, nodo, lambda: ahora[0])
+    for _ in range(3):
+        assert ingesta.vuelta() is False
+        assert saldos_en(con_confirmada) == (1, 1)
+        ahora[0] += 60
+    assert progreso.leer(con_confirmada, "eventos.morpho") == 9
+    monkeypatch.setattr(bloques, "primer_bloque_desde", buscar)
+    ahora[0] += directo.REINTENTO_FOTO
+    assert ingesta.vuelta() is True
+    assert saldos_en(con_confirmada) == (3, 3)
+
+
+def test_si_los_saldos_ya_han_pasado_una_hora_se_sigue_por_donde_estan(
+    crear: Callable[..., directo.Ingesta],
+    parado_tres_horas: tuple[NodoFalso, list[list[int]]],
+    con_confirmada: Conexion,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Sin volver una y otra vez sobre la hora que ya no se puede hacer."""
+    nodo, cadena = parado_tres_horas
+    morpho_posiciones.avanzar(con_confirmada, 5)  # sumados a mano hasta las 02
+    ingesta = crear(cadena, nodo, lambda: 0.0)
+    assert ingesta.vuelta() is True
+    assert saldos_en(con_confirmada) == (5, 5)
+    assert "sin hacer: 1, desde la de las 04-10 01:00" in caplog.text
+    assert ingesta.vuelta() is False
+    assert saldos_en(con_confirmada) == (7, 7)
+
+
+def test_al_despertar_de_una_suspension_se_pregunta_el_bloque_definitivo(
+    crear: Callable[..., directo.Ingesta],
+) -> None:
+    """En suspensión el reloj monótono no corre, así que se mira también el de la pared."""
+    nodo, pared = NodoFalso(), [1_000.0]
+    ingesta = crear([[]] * 8, nodo, lambda: 0.0, pared=lambda: pared[0])
+    ingesta.vuelta()
+    nodo.definitivo = 7
+    ingesta.vuelta()
+    assert ingesta.definitivo == 1
+    pared[0] += 12 * HORA
+    ingesta.vuelta()
+    assert ingesta.definitivo == 7
+
+
+def test_un_bloque_definitivo_atrasado_no_se_salta_la_hora_que_espera(
+    crear: Callable[..., directo.Ingesta],
+    parado_tres_horas: tuple[NodoFalso, list[list[int]]],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nodo, cadena = parado_tres_horas
+    ahora = [0.0]
+
+    def tomar(*_: object, **__: object) -> int:
+        raise RuntimeError("corte")
+
+    monkeypatch.setattr("vigia.indexer.fotografiar.tomar", tomar)
+    ingesta = crear(cadena, nodo, lambda: ahora[0])
+    ingesta.vuelta()
+    assert saldos_en(con_confirmada) == (3, 3)
+    nodo.definitivo = 1  # contesta un nodo muy por detrás, de antes de la última foto
+    ahora[0] += directo.CADA_DEFINITIVO
+    ingesta.vuelta()
+    assert (ingesta.definitivo, saldos_en(con_confirmada)) == (1, (3, 3))
+
+
+@pytest.mark.parametrize(
+    ("definitivo_al_minuto", "ahora_al_minuto", "vieja"),
+    [(0, 18, False), (50, 70, True), (0, 180, False)],
+)
+def test_al_encender_la_foto_de_la_hora_en_curso_no_da_la_ingesta_por_parada(
+    crear: Callable[..., directo.Ingesta],
+    monkeypatch: pytest.MonkeyPatch,
+    definitivo_al_minuto: int,
+    ahora_al_minuto: int,
+    vieja: bool,
+) -> None:
+    """Con más de una hora encima, ``tomar`` apuntaría un error. Al encender no lo es; con el
+    bloque definitivo igual de atrasado (el tercer caso), sí."""
+    nodo = NodoFalso()
+    nodo.definitivo, nodo.marcas[2] = 2, DIA + definitivo_al_minuto * 60
+    avisadas: list[object] = []
+
+    def tomar(*_: object, atrasada: bool) -> int:
+        avisadas.append(atrasada)
+        return 0
+
+    ahora = DIA + ahora_al_minuto * 60
+    ingesta = crear([[], [], []], nodo, lambda: 0.0, pared=lambda: ahora)
+    monkeypatch.setattr("vigia.indexer.fotografiar.tomar", tomar)
+    ingesta.vuelta()
+    assert avisadas == [vieja]
+
+
+def test_tras_una_suspension_los_mercados_se_revisan_al_acabar_de_recuperar(
+    crear: Callable[..., directo.Ingesta],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sin reiniciar la ingesta. En suspensión el reloj monótono no corre: si la revisión solo
+    mirara ese, con el portátil despierto unas horas al día se haría cada varios días."""
+    revisiones: list[int] = []
+
+    def revisar(con: Conexion, *_: object) -> list[object]:
+        revisiones.append(progreso.leer(con, morpho_posiciones.ESTADO))
+        return []
+
+    monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", revisar)
+    nodo, pared = NodoFalso(), [float(DIA)]
+    cadena: list[list[int]] = [[] for _ in range(10)]
+    ingesta = crear(cadena, nodo, lambda: 0.0, pared=lambda: pared[0])
+    ingesta.vuelta()
+    nodo.marcas |= {3: DIA + HORA + 1, 5: DIA + 2 * HORA + 2, 7: DIA + 3 * HORA + 3}
+    nodo.definitivo, nodo.caido = 9, True
+    pared[0] += directo.CADA_REVISION
+    ingesta.vuelta()  # al despertar, sin bloque definitivo nuevo no se sabe qué falta
+    assert revisiones == [1]
+    nodo.caido = False
+    pared[0] += directo.CADA_DEFINITIVO
+    assert [ingesta.vuelta() for _ in range(3)] == [True, True, False]
+    assert revisiones == [1, 7]
+
+
+def test_sin_ningun_saldo_sumado_no_se_revisan_los_mercados(
+    crear: Callable[..., directo.Ingesta],
+    con_confirmada: Conexion,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Saldrían todos «de fiar», también los que están en quiebra, y así un día entero."""
+    revisiones: list[int] = []
+
+    def revisar(*_: object) -> list[object]:
+        revisiones.append(1)
+        return []
+
+    def falla(*_: object) -> int:
+        raise RuntimeError("demasiadas peticiones")
+
+    monkeypatch.setattr("vigia.indexer.fiabilidad.revisar", revisar)
+    monkeypatch.setattr(bloques, "primer_bloque_desde", falla)
+    crear([[], []], NodoFalso(), lambda: 0.0).vuelta()
+    assert saldos_en(con_confirmada) == (progreso.SIN_EMPEZAR, progreso.SIN_EMPEZAR)
+    assert revisiones == []

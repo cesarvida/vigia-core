@@ -15,8 +15,17 @@ guardado es una sola transacción: borrar lo provisional, insertar lo nuevo y an
 ha llegado. Si el programa se corta, al arrancar sigue por ahí.
 
 Al final de cada vuelta, si el bloque definitivo ha entrado en una hora nueva, se hace una foto del
-factor de salud (ver ``fotografiar``). Tarda menos de un minuto; los eventos que llegan mientras
-tanto entran en la vuelta siguiente.
+factor de salud (ver ``fotografiar``) del primer bloque de esa hora, y los saldos no pasan de él
+hasta que está hecha. Tarda menos de un minuto; los eventos que llegan mientras tanto entran en la
+vuelta siguiente.
+
+El equipo no tiene por qué estar siempre encendido. Al volver de un parón se descargan primero
+los eventos que faltan y después se recupera una foto por vuelta, la de cada hora por orden y sin
+esperar entre vueltas: los precios, los intereses y las reglas se leen en el bloque de cada una, así
+que sale lo mismo que habría salido entonces. Hace falta un nodo que guarde el estado antiguo
+(Alchemy). Mientras se recupera no se revisan los mercados: las fotos atrasadas salen con la
+revisión de antes del parón, y no con lo que se ha sabido después. Por lo mismo, un mercado creado
+durante el parón no entra en ellas.
 
 Los eventos se leen de nodos propios. Todo lo demás que se pide fuera (el bloque definitivo y los
 contratos, las reglas de Aave, la revisión de mercados y las fotos) hace esperar a los eventos: por
@@ -29,6 +38,8 @@ import math
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import pyarrow as pa
 
@@ -53,6 +64,8 @@ from vigia.rpc import Llamada, LlamarLote, Respuesta
 log = logging.getLogger(__name__)
 
 PROCESOS = [progreso.eventos(nombre) for nombre in PROTOCOLOS]
+ESTADOS = (morpho_posiciones.ESTADO, aave_posiciones.ESTADO)
+"""Hasta dónde están sumados los saldos de cada protocolo."""
 
 CERROJO = 8453
 """Número del cerrojo de PostgreSQL que impide que funcionen dos ingestas a la vez."""
@@ -86,6 +99,9 @@ REINTENTO_FOTO = 5 * 60
 
 Cada intento gasta como mucho unas 600 unidades de Alchemy: un día entero fallando, unas 17.000.
 """
+
+FALLOS_GRAVES = 8
+"""Fallos seguidos de la foto a partir de los que se apunta como error: unas 4 horas sin fotos."""
 
 PLAZO_LECTURA = 5 * 60
 """Segundos. Cada lectura, foto incluida, tarda normalmente menos de un minuto. Con el nodo o
@@ -154,6 +170,15 @@ def _con_plazo(llamar: LlamarLote, comprobar: Callable[[], None]) -> LlamarLote:
     return llamar_a_tiempo
 
 
+@dataclass(frozen=True)
+class _Foto:
+    """La foto que toca hacer."""
+
+    bloque: int  # los saldos no pasan de él hasta que esté hecha
+    ts: int  # la hora Unix de ese bloque
+    atrasada: bool  # de una hora ya pasada, que se está recuperando
+
+
 class Ingesta:
     """Cada ``vuelta`` trae los eventos nuevos y, de vez en cuando, lo que cambia menos."""
 
@@ -164,6 +189,7 @@ class Ingesta:
         nodo: Callable[[], LlamarLote],
         reloj: Callable[[], float] = time.monotonic,
         defillama: ClienteDefiLlama | None = None,
+        pared: Callable[[], float] = time.time,
     ) -> None:
         self.url_bd = url_bd
         self.nodos = nodos
@@ -171,18 +197,24 @@ class Ingesta:
         # (``fuentes.nodo_con_prisa``): mientras uno reintenta no entran eventos
         self.nodo = nodo
         self.reloj = reloj
+        # En suspensión ``reloj`` no corre: este es el que delata un parón así
+        self.pared = pared
         # Con sus reintentos de siempre, para aguantar un «demasiadas peticiones» en las 40 seguidas
         # de la revisión de mercados. Lo que dura lo limita el plazo de cada lectura
         self.defillama = defillama or ClienteDefiLlama()
         self.definitivo = -1
         self.definitivo_ts = 0  # la hora Unix de ese bloque
+        self._definitivo_a_las = 0.0  # cuándo se preguntó, según ``pared``
         self.filtro: dict[tuple[str, ...], Sequence[str]] = {}
-        self._proxima_vez: dict[str, float] = {}
+        # Cuándo toca cada lectura, según ``reloj`` y según ``pared`` (ver ``_aun_no``)
+        self._proxima_vez: dict[str, tuple[float, float]] = {}
         self._hora_fotografiada = -1  # la última hora que ya tiene foto
+        self._buscada: tuple[int, int, int] | None = None  # hora pendiente, su bloque y su ts
         self._fotos_fallidas = 0  # seguidas
-        self._proxima_foto = -math.inf
+        self._proxima_foto = (-math.inf, -math.inf)
 
-    def vuelta(self) -> None:
+    def vuelta(self) -> bool:
+        """Una vuelta. Devuelve True si ha recuperado una foto y quedan más: no hay que esperar."""
         self._de_vez_en_cuando("bloque definitivo", CADA_DEFINITIVO, self._leer_definitivo)
         if not self.filtro:
             raise RuntimeError("No se sabe qué contratos seguir: el nodo no contesta")
@@ -195,46 +227,128 @@ class Ingesta:
             nuevos = mercados.actualizar(con)
             # Las reglas, antes de sumar Aave: así aave.reserves ya conoce los aTokens nuevos.
             self._de_vez_en_cuando("reglas de Aave", CADA_REGLAS, lambda: self._leer_reglas(con))
-            morpho_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("morpho")))
-            aave_posiciones.avanzar(con, progreso.leer(con, progreso.eventos("aave")))
+            tope, foto = self._foto_que_toca(con)
+            for avanzar, protocolo in (
+                (morpho_posiciones.avanzar, "morpho"),
+                (aave_posiciones.avanzar, "aave"),
+            ):
+                avanzar(con, min(progreso.leer(con, progreso.eventos(protocolo)), tope))
             log.info(
                 "Bloque %s (definitivo: %s), %s eventos, %s mercados nuevos, %.1f s",
                 *(f"{hasta:,}", f"{self.definitivo:,}", leidos, nuevos, self.reloj() - inicio),
             )
-            self._de_vez_en_cuando(
-                "mercados de fiar", CADA_REVISION, lambda: self._revisar_mercados(con)
+            # Recuperando horas, los mercados se revisan al acabar: si no, las fotos de ayer
+            # saldrían filtradas con lo de hoy. Tampoco con un bloque definitivo viejo, que no deja
+            # ver lo que falta. La primera vez no se espera, pero hacen falta saldos sumados
+            recuperando = foto.atrasada if foto else tope == progreso.SIN_EMPEZAR
+            al_dia = self.pared() - self._definitivo_a_las <= 2 * CADA_DEFINITIVO
+            primera = (
+                progreso.leer(con, progreso.REVISION) == progreso.SIN_EMPEZAR
+                and progreso.leer(con, morpho_posiciones.ESTADO) != progreso.SIN_EMPEZAR
             )
-            self._fotografiar(con)
+            if primera or (al_dia and not recuperando):
+                self._de_vez_en_cuando(
+                    "mercados de fiar", CADA_REVISION, lambda: self._revisar_mercados(con)
+                )
+            return foto is not None and self._fotografiar(con, foto)
 
-    def _fotografiar(self, con: Conexion) -> None:
-        """Hace la foto del HF si toca (ver ``fotografiar.toca``). Si falla, la ingesta sigue."""
-        hora = self.definitivo_ts // 3600
-        if hora <= self._hora_fotografiada or self.reloj() < self._proxima_foto:
-            return
+    def _foto_que_toca(self, con: Conexion) -> tuple[int, _Foto | None]:
+        """(Hasta qué bloque se pueden sumar los saldos, la foto que toca).
+
+        Sin ninguna pendiente, hasta el definitivo: si contesta un nodo atrasado con uno viejo, los
+        saldos no pasan de él y la hora que espera no se salta. Si no se ha podido saber de qué
+        bloque es la foto, ``SIN_EMPEZAR``: no se mueven, porque después no se puede volver atrás.
+        """
+        definitiva = self.definitivo_ts // 3600
         try:
             # Desde el primer intento: si nunca sale ninguna, el healthcheck también avisa
             progreso.vigilar(con, progreso.FOTOS)
-            minimo = fotografiar.toca(con, self.definitivo_ts)
+            ultima = fotografiar.ultima_hora(con)
+            hecha = max(self._hora_fotografiada, -1 if ultima is None else ultima)
+            if hecha >= definitiva:
+                return self.definitivo, None
+            hora = definitiva if hecha < 0 else hecha + 1
+            if self._buscada is None or self._buscada[0] != hora:
+                if self._aun_no(self._proxima_foto):
+                    return progreso.SIN_EMPEZAR, None
+                self._buscada = (hora, *self._bloque_de_la_hora(con, hora))
+        except Exception as e:  # sea lo que sea, los eventos tienen que seguir entrando
+            self._apuntar_fallo(e)
+            return progreso.SIN_EMPEZAR, None
+        _, bloque, ts = self._buscada
+        return bloque, _Foto(bloque, ts, atrasada=ts // 3600 < definitiva)
+
+    def _bloque_de_la_hora(self, con: Conexion, hora: int) -> tuple[int, int]:
+        """El bloque del que hacer la foto de ``hora`` (Unix // 3600) y su hora Unix.
+
+        Es el primero de esa hora. Si los saldos ya lo han pasado (algo los ha sumado fuera de la
+        ingesta), es el bloque en el que están, y las horas de en medio se quedan sin foto.
+        """
+        llamar, _ = self._lectura()
+        leer = bloques.lector_rpc(llamar)
+        primero = bloques.primer_bloque_desde(leer, hora * 3600, self.definitivo)
+        bloque = max(primero, *(progreso.leer(con, estado) for estado in ESTADOS))
+        ts = leer([bloque])[bloque]
+        if ts // 3600 > hora:
+            desde = f"{datetime.fromtimestamp(hora * 3600, UTC):%d-%m %H:00}"
+            log.error(
+                "Fotos que se quedan sin hacer: %d, desde la de las %s (los saldos ya han pasado)",
+                *(ts // 3600 - hora, desde),
+            )
+        return bloque, ts
+
+    def _fotografiar(self, con: Conexion, foto: _Foto) -> bool:
+        """Hace ``foto``, si no la ha hecho ya alguien. Si falla, la ingesta sigue.
+
+        Devuelve True si era atrasada y ha salido: quedan más y no conviene esperar.
+        """
+        if self._aun_no(self._proxima_foto):
+            return False
+        try:
+            # Con los saldos en otro bloque sería la foto de otra hora
+            if any(progreso.leer(con, estado) != foto.bloque for estado in ESTADOS):
+                self._buscada = None
+                raise RuntimeError(f"Los saldos no están en el bloque {foto.bloque:,}")
+            minimo = fotografiar.toca(con, foto.ts)
             if minimo is not None:
                 llamar, defillama = self._lectura()
-                fotografiar.tomar(con, llamar, minimo, defillama)
-                progreso.anotar(con, progreso.FOTOS, self.definitivo)
+                # Al encender, la de la hora en curso también puede tener más de una hora. Con el
+                # bloque definitivo igual de viejo no es eso, y entonces sí hay que avisar
+                maximo = fotografiar.RETRASO_MAXIMO_FOTO
+                al_dia = self.pared() - self.definitivo_ts <= maximo
+                vieja = al_dia and self.pared() - foto.ts > maximo
+                fotografiar.tomar(con, llamar, minimo, defillama, atrasada=foto.atrasada or vieja)
+                progreso.anotar(con, progreso.FOTOS, foto.bloque)
         except Exception as e:  # sea lo que sea, los eventos tienen que seguir entrando
-            self._fotos_fallidas += 1
-            espera = min(REINTENTO_FOTO * 2 ** (self._fotos_fallidas - 1), 60 * 60)
-            self._proxima_foto = self.reloj() + espera
-            log.warning(
-                "No se ha podido hacer la foto, se reintenta en %d min. %s",
-                *(espera // 60, e),
-                exc_info=not isinstance(e, RuntimeError),
-            )
-        else:
-            self._hora_fotografiada = hora
-            self._fotos_fallidas = 0
+            self._apuntar_fallo(e)
+            return False
+        self._hora_fotografiada = foto.ts // 3600
+        self._fotos_fallidas = 0
+        return foto.atrasada
+
+    def _apuntar_fallo(self, e: Exception) -> None:
+        """Deja la foto para más tarde, cada vez más. Las de las horas siguientes la esperan."""
+        self._fotos_fallidas += 1
+        espera = min(REINTENTO_FOTO * 2 ** (self._fotos_fallidas - 1), 60 * 60)
+        self._proxima_foto = self._dentro_de(espera)
+        log.log(
+            logging.ERROR if self._fotos_fallidas >= FALLOS_GRAVES else logging.WARNING,
+            "No se ha podido hacer la foto, se reintenta en %d min. %s",
+            *(espera // 60, e),
+            exc_info=not isinstance(e, RuntimeError),
+        )
+
+    def _dentro_de(self, segundos: float) -> tuple[float, float]:
+        """Un momento futuro, según los dos relojes."""
+        return self.reloj() + segundos, self.pared() + segundos
+
+    def _aun_no(self, momento: tuple[float, float]) -> bool:
+        """En suspensión ``reloj`` no corre: basta con que haya llegado en uno de los dos."""
+        return self.reloj() < momento[0] and self.pared() < momento[1]
 
     def _de_vez_en_cuando(self, nombre: str, segundos: float, leer: Callable[[], None]) -> None:
         """Lee algo de fuera, si toca. Si falla, vale lo que se leyó la última vez."""
-        if self.reloj() < self._proxima_vez.get(nombre, -math.inf):
+        if nombre in self._proxima_vez and self._aun_no(self._proxima_vez[nombre]):
             return
         try:
             leer()
@@ -242,7 +356,7 @@ class Ingesta:
             previsto = isinstance(e, RuntimeError)
             log.warning("No se ha podido leer: %s. %s", nombre, e, exc_info=not previsto)
             segundos *= REINTENTO
-        self._proxima_vez[nombre] = self.reloj() + segundos
+        self._proxima_vez[nombre] = self._dentro_de(segundos)
 
     def _lectura(self) -> tuple[LlamarLote, ClienteDefiLlama]:
         """El nodo y DefiLlama para una lectura, con un plazo común.
@@ -264,6 +378,7 @@ class Ingesta:
             self._proxima_vez.pop("reglas de Aave", None)
         self.filtro = filtro
         self.definitivo, self.definitivo_ts = definitivo, ts
+        self._definitivo_a_las = self.pared()
 
     def _leer_reglas(self, con: Conexion) -> None:
         llamar, _ = self._lectura()
