@@ -19,6 +19,8 @@ T0 = datetime(2025, 3, 1, tzinfo=UTC)
 CINCO = timedelta(minutes=5)
 HORA = timedelta(hours=1)
 EN_UN_DIA = 288
+RISKMETRICS = HORA * (math.log(0.5) / math.log(0.94))
+"""La vida media de su λ, 0,94 por hora: 11,2 horas."""
 
 
 def tabla(rendimientos: Sequence[float], pasos: Sequence[int] | None = None) -> pl.DataFrame:
@@ -37,16 +39,18 @@ def zigzag(n: int, r: float = 0.002) -> list[float]:
 def test_moverse_siempre_igual_da_la_volatilidad_que_se_calcula_a_mano() -> None:
     """Un 0,2 % cada 5 minutos, 288 veces al día: 0,2 % por la raíz de 288, un 3,39 % diario."""
     esperada = 0.002 * math.sqrt(EN_UN_DIA)
-    precios = tabla(zigzag(3 * EN_UN_DIA))
+    precios = tabla(zigzag(9 * EN_UN_DIA))
     for medida in (V.ewma(precios), V.realizada(precios), V.realizada(precios, HORA)):
         assert len(medida) > 0 and medida.columns == ["ts", "sigma"]
         assert medida["sigma"].to_list() == pytest.approx([esperada] * len(medida))
 
 
-def test_la_memoria_por_defecto_es_la_del_plan() -> None:
-    """λ = 0,94: al cabo de una hora, cada movimiento pesa el 94 %."""
-    peso = 0.5 ** (HORA / V.VIDA_MEDIA)
-    assert peso == pytest.approx(0.94)
+def test_por_defecto_un_movimiento_pesa_la_mitad_a_los_dos_dias() -> None:
+    quieto = [0.0] * (9 * EN_UN_DIA)
+    sigma = dict(V.ewma(tabla([*quieto, 0.1, *quieto])).rows())
+    salto = T0 + (len(quieto) + 1) * CINCO
+    assert (sigma[salto + 2 * V.DIA] / sigma[salto]) ** 2 == pytest.approx(0.5)
+    assert min(sigma) == T0 + 8 * V.DIA  # antes no hay cifra
 
 
 def test_ewma_es_la_formula_de_riskmetrics() -> None:
@@ -57,14 +61,14 @@ def test_ewma_es_la_formula_de_riskmetrics() -> None:
     for r in movimientos[1:]:
         varianza = 0.94 * varianza + 0.06 * r**2
         esperadas.append(math.sqrt(varianza * 24))
-    sigma = V.ewma(tabla(movimientos, [12] * len(movimientos)))["sigma"].to_list()
+    sigma = V.ewma(tabla(movimientos, [12] * len(movimientos)), RISKMETRICS)["sigma"].to_list()
     assert len(sigma) == 79 - 44  # las cuatro vidas medias de calentamiento son 44,8 horas
     assert sigma == pytest.approx(esperadas[-len(sigma) :])
 
 
 def test_un_hueco_no_dispara_la_volatilidad() -> None:
     """Tras 5 horas sin precio (60 pasos), un salto de raíz de 60 veces lo normal es lo normal."""
-    antes, despues = zigzag(3 * EN_UN_DIA), zigzag(EN_UN_DIA)
+    antes, despues = zigzag(9 * EN_UN_DIA), zigzag(EN_UN_DIA)
     rend = [*antes, 0.002 * math.sqrt(60), *despues]
     precios = tabla(rend, [1] * len(antes) + [60] + [1] * len(despues))
     normal = 0.002 * math.sqrt(EN_UN_DIA)
@@ -163,8 +167,8 @@ def test_el_programa_ensena_cada_garantia(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     modulo = guion("volatilidad")
-    # Tres días tranquilos, uno movido y otro intermedio: todas las cifras son distintas
-    dias = [*zigzag(3 * EN_UN_DIA, 0.001), *zigzag(EN_UN_DIA, 0.004), *zigzag(EN_UN_DIA)]
+    # Nueve días tranquilos, uno movido y otro intermedio: todas las cifras son distintas
+    dias = [*zigzag(9 * EN_UN_DIA, 0.001), *zigzag(EN_UN_DIA, 0.004), *zigzag(EN_UN_DIA)]
     precios = tabla(dias)
     eth = cotizaciones.RECETAS["0x4200000000000000000000000000000000000006"].pasos[0]
     unix = {int(ts.timestamp()): p for ts, p in precios.rows()}
@@ -182,8 +186,8 @@ def test_el_programa_ensena_cada_garantia(
     modulo.main()
     salida = capsys.readouterr().out
     [weth] = [x.split() for x in salida.splitlines() if x.startswith("WETH")]
-    assert " ".join(weth[1:5]) == "4.14% 3.39% 2025-03-06 00:00"  # ahora
-    assert " ".join(weth[5:]) == "4.28% 6.02% 2025-03-05 00:00"  # mediana, y máxima y cuándo
+    assert " ".join(weth[1:5]) == "3.79% 3.39% 2025-03-12 00:00"  # ahora
+    assert " ".join(weth[5:]) == "3.12% 3.94% 2025-03-11 00:00"  # mediana, y máxima y cuándo
     [xrp] = [x for x in salida.splitlines() if x.startswith("cbXRP")]
     assert "sin precios suficientes" in xrp
     salida.encode("cp1252")

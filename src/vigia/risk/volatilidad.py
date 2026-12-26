@@ -16,18 +16,20 @@ WETH con garantía en wstETH casi no tiene riesgo, aunque ETH se desplome.
 como un movimiento de 5 minutos dispararía la cifra.
 """
 
-import math
 from datetime import timedelta
 
 import polars as pl
 
 DIA = timedelta(days=1)
-VIDA_MEDIA = timedelta(hours=1) * (math.log(0.5) / math.log(0.94))
-"""En cuánto tiempo un movimiento pasa a pesar la mitad: unas 11 horas. Es la λ de 0,94 por hora del
-plan (RiskMetrics)."""
+VIDA_MEDIA = timedelta(hours=48)
+"""En cuánto tiempo un movimiento pasa a pesar la mitad.
+
+La λ de 0,94 por hora, la clásica de RiskMetrics, son 11 horas: olvida demasiado deprisa. Con los
+precios de 2025, la probabilidad de liquidación a 24 y 72 horas acierta más con 48 horas, en ETH,
+BTC y XRP. Entre 48 y 96 horas casi da igual, y 48 reacciona antes."""
 CALENTAMIENTO = 4
 """Vidas medias que tienen que pasar para dar la primera cifra de ``ewma``. Al principio depende
-demasiado del primer movimiento: después de cuatro, solo le queda un 6 % del peso."""
+demasiado del primer movimiento: después de cuatro, 8 días, solo le queda un 6 % del peso."""
 
 
 def _movimientos(precios: pl.DataFrame) -> pl.DataFrame:
