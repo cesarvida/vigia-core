@@ -96,6 +96,7 @@ Con los datos dentro:
 | Los 10 colaterales con más deuda de cada trimestre desde enero de 2025, incluidos los que ya no se usan (unos 10 minutos) | `scripts/colaterales.py` |
 | Velas de 5 minutos de Coinbase y Binance desde enero de 2025, sin cuenta (unos 10 minutos la primera vez; después sigue por donde iba) | `scripts/velas.py` |
 | Tipo de cambio, hora a hora, de las garantías que no cotizan en esas bolsas (wstETH, LBTC…) y qué precio en dólares sale. Sin cuenta; necesita los eventos de Aave (una media hora la primera vez; después sigue por donde iba) | `scripts/tasas.py` |
+| Cuánto se mueve cada garantía: la volatilidad de ahora, la habitual y la máxima desde enero de 2025 | `scripts/volatilidad.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
 
 ### Copias de seguridad
