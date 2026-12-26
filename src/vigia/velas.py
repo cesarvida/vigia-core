@@ -63,7 +63,8 @@ PARES = (
     Par("binance", "USDE-USDT"),
 )
 """Coinbase es la principal, porque cotiza en dólares. Binance aporta lo que Coinbase no tiene (USDC
-y USDe) y sirve para comprobar el resto. USDT-USD pasa a dólares los pares de Binance."""
+y USDe), cubre sus cortes en BTC y ETH y sirve para comprobar el resto. USDT-USD pasa a dólares los
+pares de Binance."""
 
 
 class Turnos:

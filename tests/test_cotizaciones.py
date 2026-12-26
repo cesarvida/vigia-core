@@ -15,6 +15,7 @@ S0 = int(T0.timestamp())
 ETH = Serie("ETH-USD", "coinbase")
 USDC = Serie("USDC-USDT", "binance")
 USDT = Serie("USDT-USD", "coinbase")
+ETH_USDT, USDT_USD = K.RESPALDO[ETH]
 WSTETH = Serie("wstETH-ETH", "0xaa", 8453)
 
 
@@ -61,6 +62,43 @@ def test_nunca_se_usa_un_precio_posterior(con: Conexion) -> None:
     pon(con, ETH, m20=9999.0)
     despues = precios(con, K.Receta("WETH", (ETH,)), 20)
     assert antes == {10: 2000.0, 15: 2000.0} and despues == antes | {20: 9999.0}
+
+
+def test_si_a_coinbase_le_falta_una_vela_se_usa_la_de_binance_en_dolares(con: Conexion) -> None:
+    pon(con, ETH, m5=2000.0, m20=2400.0)
+    pon(con, ETH_USDT, m5=1.0, m10=2100.0, m15=2200.0, m20=1.0)
+    pon(con, USDT_USD, a60=0.5, m15=1.01)
+    # Donde hay vela de Coinbase, manda. El cambio es el que se conocía a cada hora
+    esperados = {5: 2000.0, 10: 1050.0, 15: 2222.0, 20: 2400.0}
+    assert precios(con, K.Receta("WETH", (ETH,)), 20) == pytest.approx(esperados)
+    pon(con, WSTETH, a30=2.0)
+    dobles = {m: 2 * p for m, p in esperados.items()}
+    assert precios(con, K.Receta("wstETH", (WSTETH, ETH)), 20) == pytest.approx(dobles)
+
+
+def test_el_respaldo_tambien_caduca(con: Conexion) -> None:
+    """Un precio de Binance vale una hora, como los demás, y sin el cambio a dólares, ninguna."""
+    weth = K.Receta("WETH", (ETH,))
+    pon(con, ETH_USDT, m5=2000.0, m10=2000.0, m15=2000.0, m200=2000.0)
+    assert precios(con, weth, 205) == {}
+    pon(con, USDT_USD, a110=1.0)  # a los 15 minutos ya es demasiado viejo
+    assert list(precios(con, weth, 205)) == list(range(5, 71, 5))
+
+
+def test_un_respaldo_sin_cambio_a_dolares_no_tapa_el_ultimo_precio_de_coinbase(
+    con: Conexion,
+) -> None:
+    pon(con, ETH, m5=2000.0)
+    pon(con, ETH_USDT, m10=2100.0)
+    assert precios(con, K.Receta("WETH", (ETH,)), 15) == {5: 2000.0, 10: 2000.0, 15: 2000.0}
+
+
+def test_cada_respaldo_es_el_mismo_activo_en_otra_bolsa_y_acaba_en_dolares() -> None:
+    assert {s.nombre for s in K.RESPALDO} == {"ETH-USD", "BTC-USD"}
+    for serie, (par, moneda) in K.RESPALDO.items():
+        activo, usdt = par.nombre.split("-")
+        assert serie.nombre == f"{activo}-USD" and moneda.nombre == f"{usdt}-USD"
+        assert (serie.fuente, par.fuente, moneda.red) == ("coinbase", "binance", 8453)
 
 
 def test_un_tramo_vacio(con: Conexion) -> None:

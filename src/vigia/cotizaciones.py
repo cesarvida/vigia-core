@@ -7,6 +7,8 @@ No es el precio al que se cambia el token en un mercado, que en un pánico puede
 Es a propósito: las liquidaciones las decide el oráculo. Tampoco se imitan sus retoques: ni el tope
 que Aave pone a algunos precios, ni el descuento fijo de los mercados de mGLO.
 
+Si a Coinbase le falta una vela de ETH o de BTC, se usa la de Binance: ver ``RESPALDO``.
+
 Sirve para medir cómo se mueve cada garantía. Para saber si una posición es liquidable hay que leer
 el oráculo de su mercado, que puede ser otro. Pasa con cbETH: este es el precio de Aave, y los
 mercados de Morpho contra USDC usan el de mercado, que a finales de 2025 estuvo un 1 % por debajo.
@@ -46,6 +48,17 @@ _BTC = _par("coinbase", "BTC-USD")
 _TASA = {t.nombre: t.serie for t in tasas.TASAS}
 _USDC = _TASA["USDC-USD"]
 
+RESPALDO = {
+    _ETH: (_par("binance", "ETH-USDT"), _TASA["USDT-USD"]),
+    _BTC: (_par("binance", "BTC-USDT"), _TASA["USDT-USD"]),
+}
+"""Para cada par, el de otra bolsa que cubre las velas que le falten, y lo que lo pasa a dólares.
+
+A Coinbase solo le faltan por cortes suyos, siete ratos entre enero de 2025 y diciembre de 2026,
+el más largo de casi 6 horas. Lo normal es que los dos precios difieran en 1,3 puntos básicos.
+El precio de Binance se pasa a dólares al cerrar su vela y, como los demás, vale una hora.
+"""
+
 RECETAS = {
     "0x4200000000000000000000000000000000000006": Receta("WETH", (_ETH,)),
     "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf": Receta("cbBTC", (_BTC,)),
@@ -80,6 +93,24 @@ RECETAS = {
 """Por dirección. Son los 17 colaterales de ``colaterales.py``."""
 
 
+def _multiplicar(tabla: pl.DataFrame, datos: pl.DataFrame, antiguedad: timedelta) -> pl.DataFrame:
+    """Cada precio de ``tabla`` por el último de ``datos`` conocido a esa hora, si no es viejo."""
+    partes = datos.rename({"precio": "parte"})
+    tabla = tabla.join_asof(partes, on="ts", strategy="backward", tolerance=antiguedad)
+    return tabla.select("ts", precio=pl.col("precio") * pl.col("parte")).drop_nulls()
+
+
+def _leer(con: Conexion, serie: Serie, desde: datetime, hasta: datetime) -> pl.DataFrame:
+    """Los precios de ``serie`` en (desde, hasta] y, donde le falte una vela, los del respaldo."""
+    datos = series.leer(con, serie, desde, hasta)
+    if serie not in RESPALDO:
+        return datos
+    par, moneda = RESPALDO[serie]
+    cambio = series.leer(con, moneda, desde - ANTIGUEDAD_TASA, hasta)
+    otra = _multiplicar(series.leer(con, par, desde, hasta), cambio, ANTIGUEDAD_TASA)
+    return pl.concat([datos, otra.join(datos, on="ts", how="anti")]).sort("ts")
+
+
 def en_dolares(con: Conexion, receta: Receta, desde: datetime, hasta: datetime) -> pl.DataFrame:
     """Un precio cada 5 minutos de (desde, hasta], con las columnas de ``series.ESQUEMA``.
 
@@ -96,7 +127,6 @@ def en_dolares(con: Conexion, receta: Receta, desde: datetime, hasta: datetime) 
     for serie in receta.pasos:
         antiguedad = ANTIGUEDAD_VELA if serie.red == series.SIN_RED else ANTIGUEDAD_TASA
         # Desde un poco antes: el primer precio puede ser anterior a ``desde``
-        datos = series.leer(con, serie, desde - antiguedad, hasta).rename({"precio": "parte"})
-        tabla = tabla.join_asof(datos, on="ts", strategy="backward", tolerance=antiguedad)
-        tabla = tabla.select("ts", precio=pl.col("precio") * pl.col("parte"))
-    return tabla.drop_nulls()
+        datos = _leer(con, serie, desde - antiguedad, hasta)
+        tabla = _multiplicar(tabla, datos, antiguedad)
+    return tabla
