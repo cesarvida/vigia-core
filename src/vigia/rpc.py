@@ -17,7 +17,8 @@ from typing import Any
 import httpx
 
 HTTP_PASAJEROS = {408, 429}  # además de todos los 5xx
-LIMITE_PETICIONES = {429, -32005}  # códigos JSON-RPC: el de Alchemy y el del estándar
+LIMITE_PETICIONES = {429, -32005, -32007, -32011}
+"""Códigos JSON-RPC: el de Alchemy, el del estándar y los dos de mainnet.base.org."""
 
 Llamada = tuple[str, list[Any]]
 """(método, parámetros), por ejemplo ("eth_getBlockByNumber", ["0x10", False])."""

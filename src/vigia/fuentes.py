@@ -41,6 +41,14 @@ def nodos_por_separado() -> dict[str, getlogs.NodosDeEventos]:
     }
 
 
+def nodo_historico() -> rpc.LlamarLote:
+    """Para leer contratos en bloques de hace meses, sin gastar la cuota de Alchemy.
+
+    Son miles de peticiones: si el principal no contesta, sigue con el otro sin volver a esperarlo.
+    """
+    return rpc.cliente_rpc(config.NODOS_HISTORICOS, lote=3, recordar=True)
+
+
 def cliente_hypersync(reintentos: int = 50, timeout_ms: int = 180_000) -> Any:
     """Envio HyperSync, para descargar el histórico.
 

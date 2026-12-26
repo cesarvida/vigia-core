@@ -20,6 +20,16 @@ def test_el_nodo_con_prisa_se_rinde_antes_y_recuerda_quien_contesta(
     assert pedidos == [(nodos, {"timeout": 10, "reintentos": 2, "recordar": True})]
 
 
+def test_el_nodo_historico_pide_de_tres_en_tres_y_recuerda_quien_contesta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """El de reserva no admite más; y con el principal caído, serían horas de esperas."""
+    pedidos: list[tuple[object, dict[str, Any]]] = []
+    monkeypatch.setattr(rpc, "cliente_rpc", lambda n, **opciones: pedidos.append((n, opciones)))
+    fuentes.nodo_historico()
+    assert pedidos == [(config.NODOS_HISTORICOS, {"lote": 3, "recordar": True})]
+
+
 def test_la_ingesta_lee_con_el_nodo_con_prisa(monkeypatch: pytest.MonkeyPatch) -> None:
     ingesta = guion("ingesta")
     creadas: list[tuple[object, ...]] = []

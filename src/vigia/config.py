@@ -16,6 +16,9 @@ RPC_RESPALDO = "https://base-rpc.publicnode.com"
 NODOS_DE_EVENTOS = (RPC_RESPALDO, "https://base.gateway.tenderly.co")
 """De dónde se leen los eventos nuevos, por orden. Son públicos y sin clave. Alchemy no vale: su
 plan gratuito solo deja pedir 10 bloques de eventos de una vez."""
+NODOS_HISTORICOS = ("https://mainnet.base.org", "https://base.drpc.org")
+"""Públicos y sin clave, y guardan el estado de cualquier bloque pasado. El primero admite 25
+lecturas por segundo. El segundo es para apuros: solo lotes de 3, y se cansa pronto."""
 
 
 def variable(nombre: str) -> str:

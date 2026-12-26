@@ -7,8 +7,7 @@ alto, el más bajo y cuánto se movió. Aquí solo se guarda el último, el cier
 cierre de la vela de las 10:00 no se conoce hasta las 10:05: guardado a las 10:00, cualquier cálculo
 «con lo que se sabía a las 10:00» estaría mirando 5 minutos al futuro.
 
-En ``asset`` va el par entero, y ``price`` está en su segunda moneda: el de BTC-USDT son dólares de
-Tether, no dólares. ``chain_id`` es ``SIN_RED``: una bolsa no está en ninguna cadena.
+El precio está en la segunda moneda del par: el de BTC-USDT son dólares de Tether, no dólares.
 
 Las velas sin operaciones no se guardan. Coinbase no las da; Binance sí, repitiendo el precio
 anterior, pero eso no es un precio nuevo.
@@ -20,21 +19,20 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
 from typing import Any, Literal
 
 import httpx
 
+from vigia import series
 from vigia.bd import Conexion
+from vigia.series import Serie
 
 VELA = 300
 """Segundos."""
-SIN_RED = 0
 MARGEN = 60
 """Segundos que se deja reposar una vela cerrada antes de pedirla."""
 REPASO = timedelta(days=1)
 """Lo que se vuelve a pedir al seguir una descarga, por si la bolsa ha corregido algo."""
-HUECO = timedelta(hours=1)
 
 Bolsa = Literal["coinbase", "binance"]
 
@@ -44,6 +42,10 @@ class Par:
     bolsa: Bolsa
     nombre: str
     """Con guion, como en Coinbase: «BTC-USDT»."""
+
+    @property
+    def serie(self) -> Serie:
+        return Serie(self.nombre, self.bolsa)
 
 
 PARES = (
@@ -212,35 +214,7 @@ def comprobar(cierres: Mapping[int, float], inicio: int, fin: int) -> dict[int, 
 
 def guardar(con: Conexion, par: Par, cierres: Mapping[int, float]) -> int:
     """Guarda cada cierre a la hora a la que se conoce. Devuelve cuántos son nuevos o cambian."""
-    if not cierres:
-        return 0
-    cur = con.execute(
-        """
-        INSERT INTO prices (chain_id, asset, source, ts, price)
-        SELECT %s, %s, %s, to_timestamp(v.ts), v.price
-        FROM unnest(%s::bigint[], %s::double precision[]) AS v (ts, price)
-        ON CONFLICT (chain_id, asset, source, ts) DO UPDATE SET price = EXCLUDED.price
-        WHERE prices.price IS DISTINCT FROM EXCLUDED.price
-        """,
-        (
-            SIN_RED,
-            par.nombre,
-            par.bolsa,
-            [ts + VELA for ts in cierres],
-            list(cierres.values()),
-        ),
-    )
-    return cur.rowcount
-
-
-def ultimo(con: Conexion, par: Par) -> datetime | None:
-    fila = con.execute(
-        "SELECT max(ts) FROM prices WHERE chain_id = %s AND asset = %s AND source = %s",
-        (SIN_RED, par.nombre, par.bolsa),
-    ).fetchone()
-    assert fila is not None
-    momento: datetime | None = fila[0]
-    return momento
+    return series.guardar(con, par.serie, {ts + VELA: precio for ts, precio in cierres.items()})
 
 
 def descargar(
@@ -258,7 +232,7 @@ def descargar(
     con seguir desde la última vela guardada. Con ``repasar`` se vuelve a pedir todo, siempre desde
     el principio.
     """
-    hecho = None if repasar else ultimo(con, par)
+    hecho = None if repasar else series.ultimo(con, par.serie)
     if hecho is not None:
         desde = max(desde, hecho - REPASO)
     inicio = math.ceil(desde.timestamp() / VELA) * VELA
@@ -269,36 +243,3 @@ def descargar(
         b = min(a + ventana, final)
         guardadas += guardar(con, par, comprobar(cliente.cierres(par.nombre, a, b), a, b))
     return guardadas
-
-
-@dataclass(frozen=True)
-class Resumen:
-    velas: int
-    esperadas: int
-    primera: datetime | None
-    ultima: datetime | None
-    huecos: list[tuple[datetime, datetime]]
-    """Ratos de más de ``HUECO`` sin ningún precio, también al principio y al final."""
-
-
-def resumir(con: Conexion, par: Par, desde: datetime, hasta: datetime) -> Resumen:
-    """Qué hay guardado de ``par`` en (desde, hasta]."""
-    momentos: list[datetime] = [
-        ts
-        for (ts,) in con.execute(
-            """
-            SELECT ts FROM prices
-            WHERE chain_id = %s AND asset = %s AND source = %s AND ts > %s AND ts <= %s
-            ORDER BY ts
-            """,
-            (SIN_RED, par.nombre, par.bolsa, desde, hasta),
-        )
-    ]
-    limites = [desde, *momentos, hasta]
-    return Resumen(
-        velas=len(momentos),
-        esperadas=int((hasta - desde).total_seconds()) // VELA,
-        primera=momentos[0] if momentos else None,
-        ultima=momentos[-1] if momentos else None,
-        huecos=[(a, b) for a, b in pairwise(limites) if b - a > HUECO],
-    )

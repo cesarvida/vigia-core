@@ -10,7 +10,7 @@ import httpx
 import pytest
 from ayudas import guion
 
-from vigia import config
+from vigia import config, series
 from vigia import velas as V
 from vigia.bd import Conexion
 
@@ -266,9 +266,9 @@ def test_los_pares_no_se_mezclan(con: Conexion) -> None:
     otro = V.Par("binance", "BTC-USD")
     V.guardar(con, otro, {S0 + 10 * 288 * V.VELA: 7.0})
     V.guardar(con, V.Par("coinbase", "ETH-USD"), {S0 + 10 * 288 * V.VELA: 7.0})
-    assert V.ultimo(con, BTC) is None
+    assert series.ultimo(con, BTC.serie) is None
     assert V.descargar(con, bolsa(lambda t: 1.0)[0], BTC, T0, T0 + timedelta(hours=1)) == 11
-    assert V.ultimo(con, BTC) == T0 + timedelta(minutes=55)
+    assert series.ultimo(con, BTC.serie) == T0 + timedelta(minutes=55)
     assert list(guardadas(con, otro).values()) == [7.0]
 
 
@@ -277,28 +277,6 @@ def test_una_vela_imposible_no_llega_a_la_base_de_datos(con: Conexion) -> None:
     with pytest.raises(RuntimeError, match="vela imposible"):
         V.descargar(con, cliente, BTC, T0, T0 + timedelta(days=3))
     assert len(guardadas(con)) == 300  # la primera ventana, y nada de la segunda
-
-
-# --- Resumen ---
-
-
-def test_resumen_con_los_huecos_de_mas_de_una_hora(con: Conexion) -> None:
-    hasta = T0 + timedelta(hours=6)
-    # Cierres de 02:00 a 03:00 y de 04:00 a 04:30: faltan el principio, justo una hora, y el final
-    minutos = [*range(120, 181, 5), *range(240, 271, 5)]
-    V.guardar(con, BTC, {S0 + m * 60 - V.VELA: 1.0 for m in minutos})
-    r = V.resumir(con, BTC, T0, hasta)
-    assert (r.velas, r.esperadas) == (20, 72)
-    assert (r.primera, r.ultima) == (T0 + timedelta(hours=2), T0 + timedelta(hours=4, minutes=30))
-    assert r.huecos == [
-        (T0, T0 + timedelta(hours=2)),
-        (T0 + timedelta(hours=4, minutes=30), hasta),
-    ]
-
-
-def test_resumen_sin_nada_guardado(con: Conexion) -> None:
-    hasta = T0 + timedelta(days=1)
-    assert V.resumir(con, BTC, T0, hasta) == V.Resumen(0, 288, None, None, [(T0, hasta)])
 
 
 def test_los_pares_son_unicos_y_con_guion() -> None:

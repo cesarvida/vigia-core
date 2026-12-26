@@ -54,6 +54,8 @@ def test_respeta_el_orden_y_pasa_los_errores_de_los_contratos() -> None:
         httpx.Response(200, json={"error": {"code": -32603, "message": "internal error"}}),
         httpx.Response(200, json=[]),  # no responde a nada
         httpx.Response(200, json=[{"id": 0, "error": {"code": -32005, "message": "limit"}}]),
+        httpx.Response(200, json=[{"id": 0, "error": {"code": -32007, "message": "25/second"}}]),
+        httpx.Response(200, json=[{"id": 0, "error": {"code": -32011, "message": "rate limit"}}]),
     ],
     ids=lambda f: f"{type(f).__name__} {getattr(f, 'status_code', '')}",
 )

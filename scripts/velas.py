@@ -14,13 +14,12 @@ import argparse
 import signal
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from vigia import bd, config
+from vigia import bd, config, series
 from vigia import velas as V
 
 DESDE = datetime(2025, 1, 1, tzinfo=UTC)
-A_LA_VISTA = 5
 
 
 def main() -> None:
@@ -48,7 +47,11 @@ def main() -> None:
                 print(f"{par.bolsa} {par.nombre}: HA FALLADO: {e}", file=sys.stderr, flush=True)
 
     with bd.conectar(url) as con:
-        ver_resumen(con, ahora)
+        print(f"\n{series.cabecera()}")
+        for par in V.PARES:
+            tabla = series.leer(con, par.serie, DESDE, ahora)
+            r = series.resumir(tabla, DESDE, ahora, timedelta(seconds=V.VELA))
+            print(series.ver_resumen(f"{par.bolsa} {par.nombre}", r))
     if fallos:
         consejo = (
             "vuelve a lanzarlo con --repasar, y empezará de nuevo"
@@ -56,25 +59,6 @@ def main() -> None:
             else "vuelve a lanzarlo y seguirá por donde iba"
         )
         sys.exit(f"{fallos} pares sin terminar: {consejo}")
-
-
-def ver_resumen(con: bd.Conexion, ahora: datetime) -> None:
-    print(
-        f"\n{'':24}{'velas':>9}{'cubierto':>10}  desde             hasta             huecos > 1 h"
-    )
-    for par in V.PARES:
-        r = V.resumir(con, par, DESDE, ahora)
-        print(
-            f"{par.bolsa:10}{par.nombre:14}{r.velas:>9,}{r.velas / r.esperadas:>10.1%}"
-            f"  {_hora(r.primera)}  {_hora(r.ultima)}  {len(r.huecos)}"
-        )
-        mayores = sorted(r.huecos, key=lambda h: h[0] - h[1])[:A_LA_VISTA]
-        for a, b in mayores:
-            print(f"{'':12}{_hora(a)} a {_hora(b)} ({b - a})")
-
-
-def _hora(t: datetime | None) -> str:
-    return f"{t.astimezone(UTC):%Y-%m-%d %H:%M}" if t else "-" * 16
 
 
 if __name__ == "__main__":
