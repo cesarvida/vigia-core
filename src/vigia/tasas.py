@@ -117,6 +117,8 @@ def bloques_por_hora(con: Conexion, desde: datetime, hasta: datetime) -> list[tu
         " FROM aave.reserve_data_updated WHERE chain_id = %s AND ts >= %s AND ts < %s GROUP BY 1",
         (horas, BASE, desde - SILENCIO_MAXIMO, hasta + HORA),
     ).fetchall()
+    if horas and not filas:
+        raise ValueError("No hay eventos de Aave en esas fechas: cárgalos antes (ver el README)")
     por_tramo = {int(k): (int(b), ts) for k, b, ts in filas}
     ultimo_tramo = max(por_tramo, default=0)
     bloques = []

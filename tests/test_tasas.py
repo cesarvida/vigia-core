@@ -85,6 +85,11 @@ def test_si_faltan_eventos_no_se_inventa_el_bloque(con: Conexion) -> None:
         bloques(con, 5, 5)
 
 
+def test_sin_eventos_de_aave_lo_dice(con: Conexion) -> None:
+    with pytest.raises(ValueError, match="cárgalos antes"):
+        bloques(con, 1, 5)
+
+
 def test_se_para_en_la_ultima_hora_terminada(con: Conexion) -> None:
     eventos(con, 1, HORA + 1, 2 * HORA + 1)
     assert bloques(con, 1, 9) == [(1, 1), (2, HORA + 1)]

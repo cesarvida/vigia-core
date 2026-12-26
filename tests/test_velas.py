@@ -262,6 +262,16 @@ def test_un_rato_sin_operaciones_no_para_la_descarga(con: Conexion) -> None:
     assert V.descargar(con, cliente, BTC, T0, T0 + timedelta(days=3)) == 3 * 288 - 1 - 650
 
 
+def test_una_ventana_vacia_a_mitad_para_la_descarga_y_se_vuelve_a_pedir(con: Conexion) -> None:
+    hueco = range(S0 + 300 * V.VELA, S0 + 600 * V.VELA)
+    hasta = T0 + timedelta(days=3)
+    with pytest.raises(RuntimeError, match="ninguna vela entre 2025-03-02T01:00:00Z"):
+        V.descargar(con, bolsa(lambda t: None if t in hueco else 1.0)[0], BTC, T0, hasta)
+    assert len(guardadas(con)) == 300
+    V.descargar(con, bolsa(lambda t: 1.0)[0], BTC, T0, hasta)
+    assert len(guardadas(con)) == 3 * 288 - 1
+
+
 def test_los_pares_no_se_mezclan(con: Conexion) -> None:
     otro = V.Par("binance", "BTC-USD")
     V.guardar(con, otro, {S0 + 10 * 288 * V.VELA: 7.0})

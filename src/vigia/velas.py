@@ -63,8 +63,8 @@ PARES = (
     Par("binance", "USDE-USDT"),
 )
 """Coinbase es la principal, porque cotiza en dólares. Binance aporta lo que Coinbase no tiene (USDC
-y USDe), cubre sus cortes en BTC y ETH y sirve para comprobar el resto. USDT-USD pasa a dólares los
-pares de Binance."""
+y USDe), cubre sus cortes en BTC y ETH y sirve para comprobar el resto. USDT-USD solo sirve para
+comparar las dos bolsas: en ``cotizaciones``, a dólares se pasa con el oráculo de ``tasas``."""
 
 
 class Turnos:
@@ -232,6 +232,9 @@ def descargar(
     Va por orden y cada ventana se guarda antes de pedir la siguiente. Por eso, si se corta, basta
     con seguir desde la última vela guardada. Con ``repasar`` se vuelve a pedir todo, siempre desde
     el principio.
+
+    Una ventana entera sin velas, que son días, es un error si el par ya cotizaba: si no, quedaría
+    un hueco que nadie volvería a pedir.
     """
     hecho = None if repasar else series.ultimo(con, par.serie)
     if hecho is not None:
@@ -240,7 +243,12 @@ def descargar(
     final = math.floor((ahora.timestamp() - MARGEN) / VELA) * VELA
     ventana = cliente.por_ventana * VELA
     guardadas = 0
+    cotiza = hecho is not None
     for a in range(inicio, final, ventana):
         b = min(a + ventana, final)
-        guardadas += guardar(con, par, comprobar(cliente.cierres(par.nombre, a, b), a, b))
+        cierres = comprobar(cliente.cierres(par.nombre, a, b), a, b)
+        if cotiza and not cierres and b - a == ventana:
+            raise RuntimeError(f"ninguna vela entre {_iso(a)} y {_iso(b)}")
+        cotiza = cotiza or bool(cierres)
+        guardadas += guardar(con, par, cierres)
     return guardadas

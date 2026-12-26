@@ -7,7 +7,7 @@
 
 Este repositorio es el núcleo abierto: el indexador de eventos y el motor de riesgo determinista. Empieza por **Morpho Blue** y **Aave V3** en la red **Base**.
 
-> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave (con sus garantías y su e-Mode), que coinciden con los contratos en todos los mercados y activos, y el factor de salud de cada posición, igual a la unidad que el de la cadena. La ingesta en directo hace además una foto del HF cada hora. Falta todo lo que viene después.
+> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave (con sus garantías y su e-Mode), que coinciden con los contratos en todos los mercados y activos, y el factor de salud de cada posición, igual a la unidad que el de la cadena. La ingesta en directo hace además una foto del HF cada hora. También están el precio cada 5 minutos y la volatilidad de las 17 garantías que más deuda han respaldado desde enero de 2025. Falta todo lo que viene después.
 
 ## Alcance
 
@@ -118,10 +118,14 @@ src/vigia/
 │   ├── directo.py     ingesta en directo
 │   ├── getlogs.py     eventos nuevos, con eth_getLogs
 │   └── …
-├── risk/          factor de salud
+├── risk/          factor de salud, fotos y volatilidad
 ├── calidad/       controles de los datos, con un informe por día
 ├── rpc.py         lectura de la blockchain (con multicall.py)
-├── precios.py     precios en dólares (DefiLlama)
+├── colaterales.py  las garantías con más deuda de cada trimestre
+├── precios.py     precios en dólares, de hoy o de otra fecha (DefiLlama)
+├── velas.py       precios de 5 minutos de Coinbase y Binance
+├── tasas.py       tipos de cambio que publican los contratos
+├── cotizaciones.py  precio en dólares de cada garantía, cada 5 minutos
 └── migraciones.py puesta al día del esquema
 scripts/           programas que se ejecutan a mano o como servicio
 db/
