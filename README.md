@@ -98,6 +98,16 @@ Con los datos dentro:
 | Tipo de cambio, hora a hora, de las garantías que no cotizan en esas bolsas (wstETH, LBTC…) y qué precio en dólares sale. Sin cuenta; necesita los eventos de Aave (una media hora la primera vez; después sigue por donde iba) | `scripts/tasas.py` |
 | Cuánto se mueve cada garantía: la volatilidad de ahora, la habitual y la máxima desde enero de 2025 | `scripts/volatilidad.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
+| Avisos por Telegram si algo se para y cuando se arregla, y un resumen al día (no termina nunca) | `scripts/avisos.py` |
+
+### Avisos al operador
+
+`scripts/avisos.py` escribe por Telegram si se para la ingesta, faltan fotos, informes o la copia del día, o no contesta la base de datos. Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto ([ADR-006](docs/adr/0006-avisos-al-operador.md)). Para prepararlo, crea un bot con [@BotFather](https://t.me/BotFather), pon su clave en `TELEGRAM_BOT_TOKEN` (`.env`), escríbele cualquier cosa, y:
+
+```bash
+uv run --env-file .env python scripts/avisos.py --chats    # el número para TELEGRAM_CHAT_ID
+uv run --env-file .env python scripts/avisos.py --probar   # envía un mensaje de prueba
+```
 
 ### Copias de seguridad
 
@@ -126,6 +136,8 @@ src/vigia/
 ├── velas.py       precios de 5 minutos de Coinbase y Binance
 ├── tasas.py       tipos de cambio que publican los contratos
 ├── cotizaciones.py  precio en dólares de cada garantía, cada 5 minutos
+├── vigilante.py   qué se vigila y cuándo se avisa al operador
+├── alerts/        envío de mensajes (Telegram)
 └── migraciones.py puesta al día del esquema
 scripts/           programas que se ejecutan a mano o como servicio
 db/
@@ -136,7 +148,7 @@ docs/adr/          decisiones de arquitectura y sus motivos
 tests/
 ```
 
-Las carpetas `api`, `mcp` y `alerts` de `src/vigia` todavía están vacías.
+Las carpetas `api` y `mcp` de `src/vigia` todavía están vacías.
 
 ## Licencia
 

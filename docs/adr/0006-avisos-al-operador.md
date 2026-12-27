@@ -1,0 +1,36 @@
+# ADR-006 · Avisos al operador que cuentan solo el tiempo despierto
+
+- **Estado:** aceptado
+- **Fecha:** 2026-12-27
+- **Complementa:** el [ADR-004](0004-recuperar-las-fotos-perdidas.md) y el [ADR-005](0005-informes-de-calidad-diarios.md)
+
+## Contexto
+
+Hay que saber por Telegram si algo se para: la ingesta (más de 5 minutos), las fotos, los informes, la copia o la base de datos. Pero el equipo es un portátil que se apaga y se suspende a menudo, y al volver todo se recupera solo (ADR-004). `scripts/estado.py` mira cuánto hace, en hora real, que cada proceso no avanza: tras una noche suspendido dice «PARADO» hasta la primera vuelta. Con esa regla llegarían avisos falsos a diario, y un aviso que suele ser falso se deja de leer.
+
+## Decisión
+
+Un programa propio, `scripts/avisos.py`, que mira una vez por minuto y cuenta cuánto lleva cada cosa sin avanzar **con el equipo despierto**:
+
+- **El tiempo sale del reloj monótono.** En Docker Desktop se para al suspender el equipo. Medido el 26-dic-2026: en 53 horas le faltaban 76.398 segundos, y las suspensiones que apunta Windows suman 76.418. En ninguna vuelta se cuentan más de 2 minutos: así tampoco importa si el reloj no se para, como pasa en Windows fuera de Docker.
+- **Las cuentas se guardan en un archivo.** Así siguen aunque el equipo se encienda media hora al día, y aunque lo que se caiga sea la base de datos.
+- **10 minutos de margen** al encender, al despertar y al volver la conexión. Para enterarse de los cortes pregunta a Telegram si contesta en cada vuelta, no solo cuando tiene algo que decir.
+- **La ingesta avanza si cambia el último evento provisional o el bloque definitivo.** El definitivo solo no sirve: con todo bien se queda quieto hasta 10 minutos.
+- **Un mensaje al empezar y otro al arreglarse.** Si se para la base de datos o la ingesta, lo que depende de ellas deja de contar. Tampoco se piden fotos mientras la ingesta baja los eventos de un parón de semanas.
+- **Un resumen al día**, que además vigila al vigilante: si un día con el equipo encendido no llega, algo pasa.
+
+## Alternativas
+
+- **Grafana Alerting.** Habría que explicarle lo mismo (suspensiones, márgenes, dependencias) con consultas SQL, más difícil de probar. Grafana se usa para mirar, no para avisar.
+- **python-telegram-bot.** La versión 22.8 pide una versión de httpx anterior a la nuestra. Para enviar un texto basta una petición. Volverá a valorarse para el bot de los usuarios.
+- **Un vigilante externo, como Healthchecks.io.** No distingue un equipo apagado de una avería. Tendrá sentido cuando Vigía esté en un servidor.
+
+## Consecuencias
+
+- Se ha probado con un simulador que mezcla al azar apagados, suspensiones, cortes de Internet y averías. En 3.500 días simulados no se quedó ninguna avería sin avisar y hubo 5 avisos falsos, todos de la ingesta justo después de fallar la base de datos.
+- La ingesta espera hasta 5 minutos y medio si el servicio de precios se queda colgado durante una foto. Entonces puede salir un aviso que se arregla solo.
+- Si Telegram entrega un mensaje pero su respuesta se pierde, el mensaje se repite: es mejor que perderlo.
+- Con el equipo recién encendido, una avería tarda unos 10 minutos en avisarse. Si falla a ratos, «arreglado» no llega hasta que pasa 10 minutos bien.
+- Si Docker no arranca, no sale ningún mensaje: solo se nota porque falta el resumen.
+- Con el equipo apagado no se vigila nada. Tampoco hay nada en marcha que vigilar.
+- En un servidor que no se suspende funciona igual: los dos relojes corren a la vez.
