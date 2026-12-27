@@ -321,6 +321,16 @@ def ultima_hora(con: Conexion) -> int | None:
     return None if ultima is None else int(ultima.timestamp()) // 3600
 
 
+def horas_pendientes(con: Conexion, ahora: datetime) -> int | None:
+    """Horas de la cadena sin foto, contando la hora en curso, o None si no hay ninguna foto.
+
+    Una es lo normal: la de la hora en curso espera a que su bloque sea definitivo. Con más, el
+    equipo ha estado parado y la ingesta las está recuperando.
+    """
+    ultima = ultima_hora(con)
+    return None if ultima is None else int(ahora.timestamp()) // 3600 - ultima
+
+
 def toca(con: Conexion, ts: int) -> float | None:
     """Qué foto falta cuando los saldos llegan hasta la hora Unix ``ts``.
 

@@ -12,7 +12,6 @@ más de media hora que no avanza (o más tiempo, en lo que no se hace cada minut
 """
 
 import sys
-import time
 from datetime import UTC, datetime, timedelta
 
 from vigia import bd, config, progreso
@@ -23,8 +22,8 @@ def main() -> None:
     with bd.conectar(config.variable("DATABASE_URL")) as con:
         estados = progreso.estados(con)
         foto = fotografiar.ultima_hora(con)
-    quedan = 0 if foto is None else int(time.time()) // 3600 - foto
-    recuperando = quedan > 1  # con una de retraso es la hora en curso, que aún no es definitiva
+        quedan = fotografiar.horas_pendientes(con, datetime.now(UTC)) or 0
+    recuperando = quedan > 1
     parados = progreso.parados(estados, recuperando)
     for e in estados:
         minutos = e.retraso // timedelta(minutes=1)
