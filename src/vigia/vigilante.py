@@ -295,7 +295,7 @@ class Vigilante:
             lectura = self.mirar(ahora, datetime.fromisoformat(self.memoria.informes_hasta))
         except psycopg.Error as e:
             motivo = f"La base de datos no contesta ({type(e).__name__})"
-            log.warning(motivo)
+            log.warning("%s: %s", motivo, e)  # la causa: caída, contraseña mala, usuario sin crear…
             caida = Medida("base de datos", "caída", motivo, "")
             lectura = Lectura([caida])
         self._contar(lectura.medidas, paso)

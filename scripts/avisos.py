@@ -45,7 +45,7 @@ def main() -> None:
         if args.chats:
             chats = Telegram(clave).conversaciones()
             for numero, nombre in chats.items():
-                print(f"TELEGRAM_CHAT_ID={numero}  ({nombre})")
+                print(f"TELEGRAM_CHAT_ID={numero}  # {nombre}")  # se puede pegar en .env
             if not chats:
                 sys.exit("Nadie ha escrito al bot en las últimas 24 horas: escríbele y repite")
             return

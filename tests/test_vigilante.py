@@ -219,6 +219,15 @@ def test_con_la_base_de_datos_caida_un_solo_aviso(equipo: Equipo) -> None:
     assert equipo.nuevos() == ["🟢 Arreglado. Base de datos en marcha."]
 
 
+def test_el_log_dice_por_que_no_contesta_la_base_de_datos(
+    equipo: Equipo, caplog: pytest.LogCaptureFixture
+) -> None:
+    equipo.base = False
+    equipo.pasan(MIN)
+    [aviso] = caplog.records
+    assert aviso.getMessage() == "La base de datos no contesta (OperationalError): no contesta"
+
+
 def test_la_base_de_datos_no_se_da_por_arreglada_mientras_esta_caida(equipo: Equipo) -> None:
     equipo.pasan(HORA)
     for caida, bien in ((4, 18), (6, 30)):

@@ -1,4 +1,4 @@
-# Imagen con los programas de Vigía: la ingesta en directo y los informes de calidad (ver
+# Imagen con los programas de Vigía: la ingesta en directo, los informes de calidad y los avisos (ver
 # docker-compose.yml).
 
 # 1. Instalar las dependencias exactas de uv.lock, sin las de desarrollo.
@@ -15,6 +15,8 @@ FROM python:3.12-slim-trixie
 RUN useradd --system --uid 999 vigia
 COPY --from=instalacion /app /app
 WORKDIR /app
+# Lo único que escribe un programa en su disco: la memoria de los avisos, en un volumen de Docker
+RUN mkdir -p data/avisos && chown vigia data/avisos
 USER vigia
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 CMD ["python", "scripts/ingesta.py"]

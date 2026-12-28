@@ -76,7 +76,7 @@ docker compose --profile directo ps     # ¿sale «healthy»?
 docker logs -f vigia-ingesta            # qué está haciendo (y vigia-calidad, los informes)
 ```
 
-`--build` vuelve a crear los servicios cuyo código haya cambiado. Para actualizar solo los informes, sin tocar la ingesta: `docker compose --profile directo up -d --build calidad`.
+`--build` vuelve a crear los servicios cuyo código haya cambiado. Para actualizar solo los informes, sin tocar la ingesta: `docker compose --profile directo up -d --build calidad`. Los avisos van aparte, con [su propia orden](#avisos-al-operador).
 
 El equipo no tiene que estar siempre encendido: al volver, la ingesta descarga los eventos que faltan y hace, por orden, la foto de cada hora perdida (unos 10 minutos por día parado). Para las horas pasadas el nodo tiene que guardar el estado antiguo, como el de Alchemy ([ADR-004](docs/adr/0004-recuperar-las-fotos-perdidas.md)). Docker tiene que estar en marcha; `scripts/estado.py` dice por dónde va. Los informes de calidad que falten se hacen después, también por orden ([ADR-005](docs/adr/0005-informes-de-calidad-diarios.md)).
 
@@ -99,15 +99,30 @@ Con los datos dentro:
 | Cuánto se mueve cada garantía: la volatilidad de ahora, la habitual y la máxima desde enero de 2025 | `scripts/volatilidad.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
 | Avisos por Telegram si algo se para y cuando se arregla, y un resumen al día (no termina nunca) | `scripts/avisos.py` |
+| Usuarios de la base de datos que solo pueden leer | `scripts/usuarios.py` |
 
 ### Avisos al operador
 
-`scripts/avisos.py` escribe por Telegram si se para la ingesta, faltan fotos, informes o la copia del día, o no contesta la base de datos. Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto ([ADR-006](docs/adr/0006-avisos-al-operador.md)). Para prepararlo, crea un bot con [@BotFather](https://t.me/BotFather), pon su clave en `TELEGRAM_BOT_TOKEN` (`.env`), escríbele cualquier cosa, y:
+`scripts/avisos.py` escribe por Telegram si se para la ingesta, faltan fotos, informes o la copia del día, o no contesta la base de datos. Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto ([ADR-006](docs/adr/0006-avisos-al-operador.md)). Para ponerlo en marcha:
+
+1. Crea un bot con [@BotFather](https://t.me/BotFather), pon su clave en `TELEGRAM_BOT_TOKEN` (`.env`) y escríbele cualquier cosa.
+2. Inventa una contraseña y ponla en `AVISOS_DB_PASSWORD`: es la del usuario con el que leerá la base de datos, que no puede cambiar nada.
+3. Desde la raíz del repositorio, pregunta el número de tu conversación con el bot y copia en `.env` la línea que salga (`TELEGRAM_CHAT_ID=…`):
 
 ```bash
-uv run --env-file .env python scripts/avisos.py --chats    # el número para TELEGRAM_CHAT_ID
-uv run --env-file .env python scripts/avisos.py --probar   # envía un mensaje de prueba
+uv run --env-file .env python scripts/avisos.py --chats
 ```
+
+4. Con las tres variables puestas:
+
+```bash
+uv run --env-file .env python scripts/avisos.py --probar   # envía un mensaje de prueba
+uv run --env-file .env python scripts/usuarios.py          # crea el usuario que solo lee
+docker compose --profile avisos up -d --build avisos       # el servicio, que no termina nunca
+docker logs vigia-avisos                                   # si algo falla, aquí dice por qué
+```
+
+Para actualizar el servicio, repite la orden de `docker compose`: `--profile directo` no lo toca.
 
 ### Copias de seguridad
 
@@ -117,7 +132,7 @@ El servicio `copias` guarda una al día en `data/copias` y conserva las 14 últi
 docker compose --profile directo exec copias sh /db/restaurar.sh vigia_2026-12-09.dump vigia_nueva
 ```
 
-Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4. Los precios se recuperan con `scripts/velas.py` y, cuando ya estén los eventos, con `scripts/tasas.py`. Una copia en el mismo disco no protege si se rompe el disco: guárdala también en otro sitio.
+Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4 de [Cargar los datos](#cargar-los-datos). Los precios se recuperan con `scripts/velas.py` y, cuando ya estén los eventos, con `scripts/tasas.py`. Si usas los avisos, repite también `scripts/usuarios.py` y `docker compose --profile avisos up -d avisos`: hasta entonces miran la base de datos antigua. Una copia en el mismo disco no protege si se rompe el disco: guárdala también en otro sitio.
 
 ## Estructura
 

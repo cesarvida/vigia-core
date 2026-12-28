@@ -67,7 +67,7 @@ def test_dice_quien_ha_escrito_al_bot(
         ejecutar(monkeypatch, "--chats")
     falso.chats = {"42": "Ada"}
     ejecutar(monkeypatch, "--chats")
-    assert "TELEGRAM_CHAT_ID=42" in capsys.readouterr().out
+    assert capsys.readouterr().out == "TELEGRAM_CHAT_ID=42  # Ada\n"
 
 
 def test_mensaje_de_prueba(monkeypatch: pytest.MonkeyPatch, falso: TelegramFalso) -> None:
