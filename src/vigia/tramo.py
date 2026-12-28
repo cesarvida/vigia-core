@@ -121,7 +121,15 @@ HUECO_PARA_MIRAR = timedelta(seconds=150)
 """Entre una vuelta y otra pasa un minuto. Una lectura lenta puede alargarlo sin perder nada."""
 
 VUELTAS_FALLIDAS = 3
-"""Seguidas. Una suelta suele ser un corte de red."""
+"""Seguidas y sin contar las de ``_SIN_RED``. Una suelta no pierde nada: se repite al minuto."""
+
+_SIN_CONEXION = (
+    r"(?:Ningún nodo respondió a la llamada: )?fallo de red \(Connect(?:Error|Timeout)\)"
+)
+_SIN_RED = re.compile(
+    rf"RuntimeError: Ningún nodo dio los eventos: {_SIN_CONEXION}(?:; {_SIN_CONEXION})*"
+)
+"""No se pudo ni conectar con ningún nodo: es la red, no el programa."""
 
 
 class Registro(NamedTuple):
@@ -129,6 +137,7 @@ class Registro(NamedTuple):
     nivel: str
     mensaje: str
     traza: bool  # con el rastro de un error de Python debajo
+    error: str = ""  # la última línea del rastro, que dice qué error fue
 
 
 def leer_log(texto: str) -> list[Registro]:
@@ -140,6 +149,8 @@ def leer_log(texto: str) -> list[Registro]:
             registros.append(Registro(hora, m[2], m[3], False))
         elif linea.startswith("Traceback") and registros:
             registros[-1] = registros[-1]._replace(traza=True)
+        elif linea.strip() and not linea.startswith(" ") and registros and registros[-1].traza:
+            registros[-1] = registros[-1]._replace(error=linea.strip())
     return registros
 
 
@@ -249,6 +260,9 @@ def revisar_avisos(registros: Sequence[Registro], final: datetime | None = None)
     Son graves los errores, los errores no previstos (llevan rastro) y varias vueltas fallidas
     seguidas. Los avisos de cada foto sobre oráculos rotos y tokens sin precio son normales.
 
+    Las vueltas que fallan por no haber red solo hay que mirarlas, sean las que sean: es como tener
+    el equipo apagado, y lo que faltara lo dirían las fotos y los eventos.
+
     Lo apuntado pasado ``final`` solo se enseña: lo que pudiera estropear del tramo, las fotos,
     su deuda (``revisar_desajustes``) y los eventos, se comprueba aparte.
     """
@@ -261,14 +275,18 @@ def revisar_avisos(registros: Sequence[Registro], final: datetime | None = None)
             continue
         if r.mensaje.startswith(_DESAJUSTE):
             continue
+        primera_frase = re.split(r"[.,] ", r.mensaje)[0]
         if r.mensaje.startswith("La vuelta ha fallado"):
-            fallidas += 1
-            grave = fallidas >= VUELTAS_FALLIDAS
+            if _SIN_RED.fullmatch(r.error):
+                grave = False
+                primera_frase += ": sin red"
+            else:
+                fallidas += 1
+                grave = fallidas >= VUELTAS_FALLIDAS
         else:
             grave = r.nivel != "WARNING" or r.traza
         if final and r.hora > final:
             grave = False
-        primera_frase = re.split(r"[.,] ", r.mensaje)[0]
         grupos.setdefault((grave, primera_frase), []).append(r.hora)
     return [
         Hallazgo(grave, f"{len(horas)} x «{frase}» (la primera, {_cuando(horas[0])})")

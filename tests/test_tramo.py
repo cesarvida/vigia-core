@@ -309,6 +309,51 @@ def test_varias_vueltas_fallidas_seguidas_suspenden() -> None:
     assert not graves(tramo.revisar_avisos(con_rastro))
 
 
+SIN_CONECTAR = "Ningún nodo respondió a la llamada: fallo de red (ConnectError)"
+
+
+def fallidas_por(*causas: str) -> list[tramo.Registro]:
+    """Una vuelta fallida por minuto, con su rastro, como en el log de verdad."""
+    return tramo.leer_log(
+        "\n".join(
+            f"2026-12-25 00:{i:02}:00 ERROR   La vuelta ha fallado\n"
+            "Traceback (most recent call last):\n"
+            '  File "/app/scripts/ingesta.py", line 43, in main\n'
+            f"{causa}"
+            for i, causa in enumerate(causas)
+        )
+    )
+
+
+def test_quedarse_sin_red_no_suspende_por_mucho_que_dure() -> None:
+    """El 28-12-2026, Windows tardó casi una hora en conectarse al salir de la suspensión."""
+    sin_red = f"RuntimeError: Ningún nodo dio los eventos: {SIN_CONECTAR}; {SIN_CONECTAR}"
+    [h] = tramo.revisar_avisos(fallidas_por(*[sin_red] * 50))
+    assert not h.grave
+    assert h.texto == "50 x «La vuelta ha fallado: sin red» (la primera, 25-12 00:00)"
+    # No cuenta en una racha de las otras, pero tampoco la corta
+    otro = "KeyError: 'x'"
+    assert not graves(tramo.revisar_avisos(fallidas_por(otro, sin_red, otro)))
+    assert graves(tramo.revisar_avisos(fallidas_por(otro, sin_red, otro, otro)))
+
+
+@pytest.mark.parametrize(
+    "causa",
+    [
+        "KeyError: 'x'",
+        f"RuntimeError: Ningún nodo dio los eventos: {SIN_CONECTAR}; HTTP 429",
+        "RuntimeError: Ningún nodo dio los eventos: fallo de red (ReadTimeout)",
+        f"RuntimeError: Ningún nodo dio los eventos: {SIN_CONECTAR}\n\n"
+        "During handling of the above exception, another exception occurred:\n\n"
+        "Traceback (most recent call last):\nValueError: raro",
+    ],
+    ids=["del programa", "un nodo contestó", "se conectó", "vale el último error"],
+)
+def test_si_no_es_solo_la_red_tres_seguidas_suspenden(causa: str) -> None:
+    assert not graves(tramo.revisar_avisos(fallidas_por(causa, causa)))
+    assert graves(tramo.revisar_avisos(fallidas_por(causa, causa, causa)))
+
+
 def test_la_deuda_que_no_cuadra_en_una_foto_del_tramo_suspende_aunque_sea_posterior() -> None:
     deuda = "La deuda de 3 mercados no coincide con la del contrato: pueden faltar eventos"
     foto_de = "Fotos en los bloques {} (Morpho) y {} (Aave): 5 calculadas"
