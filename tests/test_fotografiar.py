@@ -770,6 +770,50 @@ def test_la_foto_que_hace_la_ingesta(con: Conexion) -> None:
     assert progreso.leer(con, progreso.FOTOS) == BLOQUE_MORPHO
 
 
+@pytest.mark.parametrize(
+    ("segundos", "definitivo", "dice"),
+    [
+        (3_590, 2_400, ""),
+        (3_610, 2_400, "Foto recuperada"),
+        (3_610, 0, "parada la ingesta"),
+    ],
+    ids=["cumple la hora mientras se hace", "ya la tenía", "la ingesta sí está parada"],
+)
+def test_si_una_foto_es_vieja_se_decide_antes_de_hacerla(
+    con: Conexion,
+    caplog: pytest.LogCaptureFixture,
+    segundos: int,
+    definitivo: int,
+    dice: str,
+) -> None:
+    """El 28-12-2026, una empezada a los 59 min y acabada a los 60 dio la ingesta por parada."""
+    caplog.set_level(logging.INFO)
+    historia(con)
+    AP.avanzar(con, BLOQUE_MORPHO)
+    ts = HORAS[BLOQUE_MORPHO]
+    pared = [float(ts + segundos)]
+    responder = nodo(contratos())
+
+    def lento(llamadas: Sequence[Llamada]) -> list[Respuesta]:
+        pared[0] += 30
+        return responder(llamadas)
+
+    ingesta = directo.Ingesta(
+        "",
+        getlogs.NodosDeEventos([lento]),
+        lambda: lento,
+        lambda: 0.0,
+        defillama=defillama(),
+        pared=lambda: pared[0],
+    )
+    ingesta.definitivo_ts = ts + definitivo
+    ingesta._fotografiar(con, directo._Foto(BLOQUE_MORPHO, ts, atrasada=False))
+    assert pared[0] > ts + 3_600  # ha tardado lo suficiente
+    assert "Fotos en los bloques" in caplog.text
+    avisos = [a for a in ("Foto recuperada", "parada la ingesta") if a in caplog.text]
+    assert avisos == ([dice] if dice else [])
+
+
 def test_una_foto_atrasada_no_avisa_de_que_es_vieja(
     con: Conexion, caplog: pytest.LogCaptureFixture
 ) -> None:

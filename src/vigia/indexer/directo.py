@@ -315,9 +315,14 @@ class Ingesta:
                 # Al encender, la de la hora en curso también puede tener más de una hora. Con el
                 # bloque definitivo igual de viejo no es eso, y entonces sí hay que avisar
                 maximo = fotografiar.RETRASO_MAXIMO_FOTO
-                al_dia = self.pared() - self.definitivo_ts <= maximo
-                vieja = al_dia and self.pared() - foto.ts > maximo
-                fotografiar.tomar(con, llamar, minimo, defillama, atrasada=foto.atrasada or vieja)
+                # Una sola hora para todo: si ``tomar`` mirase el reloj al acabar, una foto que
+                # cumple la hora mientras se hace daría la ingesta por parada
+                ahora = self.pared()
+                vieja = ahora - self.definitivo_ts <= maximo < ahora - foto.ts
+                atrasada = foto.atrasada or vieja
+                fotografiar.tomar(
+                    con, llamar, minimo, defillama, ahora=lambda: ahora, atrasada=atrasada
+                )
                 progreso.anotar(con, progreso.FOTOS, foto.bloque)
         except Exception as e:  # sea lo que sea, los eventos tienen que seguir entrando
             self._apuntar_fallo(e)

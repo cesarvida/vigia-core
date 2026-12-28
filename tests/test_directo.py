@@ -1034,7 +1034,7 @@ def test_al_encender_la_foto_de_la_hora_en_curso_no_da_la_ingesta_por_parada(
     nodo.definitivo, nodo.marcas[2] = 2, DIA + definitivo_al_minuto * 60
     avisadas: list[object] = []
 
-    def tomar(*_: object, atrasada: bool) -> int:
+    def tomar(*_: object, atrasada: bool, **__: object) -> int:
         avisadas.append(atrasada)
         return 0
 
