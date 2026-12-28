@@ -18,6 +18,12 @@ Estado del repositorio:
 5. Guía: ejecuta `uv run python ../vigia-ml/docs/revisar_guia.py`. Si avisa de algo (suelen ser
    cambios hechos fuera de una sesión), pon al día ../vigia-ml/docs/GUIA.md como en el paso 6c de
    /cierre.
-6. Resume en 5 líneas dónde lo dejamos y propón un plan de pasos de 20-40 minutos. Dime también qué
+6. Agentes: mira la tabla «El equipo» de ../vigia-ml/docs/conocimiento/agentes.md. A un agente le toca si no
+   ha pasado nunca o si su última pasada tiene al menos su cadencia; al analista y al mentor, también
+   si se ha cerrado una fase desde entonces. El auditor y el verificador no cuentan: van siempre que
+   va otro. Si le toca a alguno, dímelo en una línea: quién, desde cuándo, y que lo lanzo yo
+   escribiendo /revision en una sesión nueva abierta en vigia-ml. No lo lances tú. Si no le toca a
+   ninguno, no digas nada.
+7. Resume en 5 líneas dónde lo dejamos y propón un plan de pasos de 20-40 minutos. Dime también qué
    apartados de ../vigia-ml/docs/GUIA.md conviene repasar antes de empezar.
    No escribas código hasta que lo apruebe.
