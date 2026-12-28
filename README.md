@@ -103,7 +103,7 @@ Con los datos dentro:
 
 ### Avisos al operador
 
-`scripts/avisos.py` escribe por Telegram si se para la ingesta, faltan fotos, informes o la copia del día, o no contesta la base de datos. Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto ([ADR-006](docs/adr/0006-avisos-al-operador.md)). Para ponerlo en marcha:
+`scripts/avisos.py` escribe por Telegram si se para la ingesta, faltan fotos, informes o la copia del día, la copia no sale del ordenador, o no contesta la base de datos. Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto ([ADR-006](docs/adr/0006-avisos-al-operador.md)). Para ponerlo en marcha:
 
 1. Crea un bot con [@BotFather](https://t.me/BotFather), pon su clave en `TELEGRAM_BOT_TOKEN` (`.env`) y escríbele cualquier cosa.
 2. Inventa una contraseña y ponla en `AVISOS_DB_PASSWORD`: es la del usuario con el que leerá la base de datos, que no puede cambiar nada.
@@ -132,7 +132,28 @@ El servicio `copias` guarda una al día en `data/copias` y conserva las 14 últi
 docker compose --profile directo exec copias sh /db/restaurar.sh vigia_2026-12-09.dump vigia_nueva
 ```
 
-Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4 de [Cargar los datos](#cargar-los-datos). Los precios se recuperan con `scripts/velas.py` y, cuando ya estén los eventos, con `scripts/tasas.py`. Si usas los avisos, repite también `scripts/usuarios.py` y `docker compose --profile avisos up -d avisos`: hasta entonces miran la base de datos antigua. Una copia en el mismo disco no protege si se rompe el disco: guárdala también en otro sitio.
+Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4 de [Cargar los datos](#cargar-los-datos). Los precios se recuperan con `scripts/velas.py` y, cuando ya estén los eventos, con `scripts/tasas.py`. Si usas los avisos, repite también `scripts/usuarios.py` y `docker compose --profile avisos up -d avisos`: hasta entonces miran la base de datos antigua.
+
+Una copia en el mismo disco no protege si se rompe el disco. El servicio `nube` sube cada copia, cifrada, a otro sitio, y solo envía lo nuevo ([ADR-007](docs/adr/0007-copias-cifradas-fuera.md)). Con [Backblaze B2](https://www.backblaze.com/cloud-storage) (10 GB gratis):
+
+1. Crea un *bucket* privado con «Keep only the last version of the file», y una clave (*application key*) de lectura y escritura solo para él.
+2. En `.env`, rellena `B2_KEY_ID`, `B2_APP_KEY`, `RESTIC_REPOSITORY` y `RESTIC_PASSWORD`, cada una en una sola línea y sin espacios. **Guarda la contraseña también fuera del equipo: sin ella no se puede abrir ninguna copia.**
+3. Ponlo en marcha y mira que salga «Subida vigia_….dump»:
+
+```bash
+docker compose --profile nube up -d nube
+docker logs -f vigia-nube
+```
+
+Si usas los avisos, vuelve a crearlos para que vigilen también esto: `docker compose --profile avisos up -d --build avisos`.
+
+Para recuperarla en un equipo nuevo, copia `.env.example` a `.env`, pon una contraseña para la base de datos y las cuatro variables del almacén. **Hazlo antes de arrancar los servicios `directo` y `nube`**: si no, harían y subirían una copia de la base de datos vacía. Con `restic snapshots` en lugar de `restic restore` se ven todas las que hay, y cualquiera vale en el sitio de `latest`.
+
+```bash
+docker compose --profile nube run --rm -v ./data/copias:/salida --entrypoint restic nube restore latest:/copias --target /salida
+docker compose up -d --wait
+docker compose run --rm --entrypoint sh copias /db/restaurar.sh vigia_2026-12-28.dump vigia_nueva   # la que haya bajado
+```
 
 ## Estructura
 

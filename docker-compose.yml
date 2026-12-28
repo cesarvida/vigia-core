@@ -2,7 +2,8 @@
 # Todo, sin parar nunca:   docker compose --profile directo up -d --build
 # Solo los informes, sin tocar la ingesta:   docker compose --profile directo up -d --build calidad
 # Avisos por Telegram:     docker compose --profile avisos up -d --build avisos   (ver README)
-# Parar:                   docker compose --profile directo --profile avisos down
+# Copias fuera, cifradas:  docker compose --profile nube up -d nube                (ver README)
+# Parar:                   docker compose --profile directo --profile avisos --profile nube down
 # El esquema se crea y se pone al día con: uv run --env-file .env python scripts/migrar.py
 services:
   # PostgreSQL 16 + TimescaleDB.
@@ -112,6 +113,34 @@ services:
     logging:
       driver: local
 
+  # Sube cada copia, cifrada, a un almacén fuera del ordenador. Tiene su propio perfil porque sin ese
+  # almacén no puede funcionar. No recibe las claves de la base de datos: solo lee data/copias.
+  nube:
+    profiles: [nube]
+    image: restic/restic:0.20.0
+    container_name: vigia-nube
+    restart: unless-stopped
+    init: true
+    entrypoint: ["sh", "/db/subir.sh"]
+    command: ["diaria"]
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+      RESTIC_CACHE_DIR: /cache
+      AWS_ACCESS_KEY_ID: ${B2_KEY_ID:-} # Backblaze habla el mismo idioma que Amazon S3
+      AWS_SECRET_ACCESS_KEY: ${B2_APP_KEY:-}
+    volumes:
+      - ./db/copias:/db:ro
+      - ./data/copias:/copias:ro
+      - vigia-nube:/estado
+      - vigia-nube-cache:/cache
+    healthcheck: # ¿se ha subido alguna copia en las últimas 50 horas?
+      test: ["CMD-SHELL", "find /estado/subida -mmin -3000 | grep -q ."]
+      start_period: 1h
+      interval: 10m
+    logging:
+      driver: local
+
   # Avisos por Telegram al operador. Tiene su propio perfil porque sin un bot no puede funcionar.
   # No depende de «db» a propósito: tiene que seguir en marcha si la base de datos se cae. Tampoco
   # recibe la clave de Alchemy ni el usuario que puede escribir.
@@ -132,6 +161,7 @@ services:
     volumes:
       - ./data/copias:/app/data/copias:ro
       - vigia-avisos:/app/data/avisos
+      - vigia-nube:/app/data/nube:ro # qué copia está ya fuera
     healthcheck: # guarda su memoria en cada vuelta, una por minuto
       test: ["CMD-SHELL", "find data/avisos/memoria.json -mmin -10 | grep -q ."]
       start_period: 5m
@@ -141,4 +171,6 @@ services:
 
 volumes:
   vigia-avisos:
+  vigia-nube:
+  vigia-nube-cache:
   vigia-pgdata:

@@ -72,6 +72,7 @@ LIMITES = {
     "mercados": 48 * HORAS,
     "informes": 3 * HORAS,
     "copia": 2 * HORAS,
+    "copia fuera": 12 * HORAS,
 }
 """Segundos despierto que puede llevar cada cosa sin avanzar.
 
@@ -79,7 +80,8 @@ La ingesta avanza cada minuto, pero si el servicio de precios se cuelga durante 
 hasta 5 minutos y medio, y puede pasar varias veces seguidas.
 Las fotos son una por hora y salen con hasta 25 minutos de retraso. Los informes esperan a que estén
 todas, y cada uno tarda hasta 3 minutos: tras un mes apagado, hora y media. Si la copia falla, se
-repite a la hora."""
+repite a la hora. La de fuera se reintenta cada 10 minutos, pero necesita Internet: medio día sin él
+no es una avería."""
 
 
 class Medida(NamedTuple):
@@ -113,8 +115,22 @@ def _duracion(segundos: float) -> str:
     return f"{minutos // 60} h" if minutos < 48 * 60 else f"{minutos // (24 * 60)} días"
 
 
-def leer(con: Conexion, copias: Path, ahora: datetime, informes_desde: datetime) -> Lectura:
-    """Lo que dicen la base de datos y la carpeta de las copias. No escribe nada."""
+def _dia(copia: str) -> str:
+    return copia.removeprefix("vigia_").removesuffix(".dump")
+
+
+def leer(
+    con: Conexion,
+    copias: Path,
+    ahora: datetime,
+    informes_desde: datetime,
+    subida: Path | None = None,
+) -> Lectura:
+    """Lo que dicen la base de datos y la carpeta de las copias. No escribe nada.
+
+    ``subida`` es el archivo donde ``db/copias/subir.sh`` apunta la última copia que ya está fuera
+    del ordenador. Si no existe, ese servicio no se usa y no se vigila.
+    """
     bloque = {e.proceso: e.bloque for e in progreso.estados(con)}
     definitivo = min(bloque.get(progreso.eventos(p), progreso.SIN_EMPEZAR) for p in PROTOCOLOS)
     # El bloque definitivo avanza a saltos de hasta 10 minutos; los eventos provisionales, en cada
@@ -133,6 +149,8 @@ def leer(con: Conexion, copias: Path, ahora: datetime, informes_desde: datetime)
     atrasados = informes.atrasados(con, ahora)
     ultima_copia = max((c.name for c in copias.glob("vigia_????-??-??.dump")), default=None)
     hay_copia = ultima_copia == f"vigia_{ahora.astimezone(UTC):%Y-%m-%d}.dump"
+
+    fuera = subida.read_text(encoding="utf-8").strip() if subida and subida.is_file() else None
 
     medidas = [
         Medida("base de datos", None, "", "La base de datos vuelve a contestar"),
@@ -181,6 +199,16 @@ def leer(con: Conexion, copias: Path, ahora: datetime, informes_desde: datetime)
             "La copia de seguridad de hoy ya está hecha",
         ),
     ]
+    if fuera is not None:
+        # La marca no lleva la copia que falta: cambia cada día, y el plazo no se cumpliría nunca
+        medidas.append(
+            Medida(
+                "copia fuera",
+                None if fuera == ultima_copia else f"la última es {fuera}",
+                f"La copia de seguridad no sale del ordenador (la última fuera: {_dia(fuera)})",
+                "La última copia de seguridad ya está fuera del ordenador",
+            )
+        )
 
     hoy = ahora.astimezone(UTC).date()
     ultimos = informes.leer(con, hoy - timedelta(days=400), hoy)  # por si se vuelve tras meses
@@ -192,8 +220,9 @@ def leer(con: Conexion, copias: Path, ahora: datetime, informes_desde: datetime)
         resumen.append(texto + (f", quedan {pendientes} por recuperar" if recuperando else ""))
     if ultimos:
         resumen.append(_linea(ultimos[-1]))
-    fecha_copia = ultima_copia.removeprefix("vigia_").removesuffix(".dump") if ultima_copia else ""
-    resumen.append(f"Última copia: {fecha_copia or 'ninguna'}")
+    resumen.append(f"Última copia: {_dia(ultima_copia) if ultima_copia else 'ninguna'}")
+    if fuera is not None:
+        resumen.append(f"Última copia fuera del ordenador: {_dia(fuera)}")
     nuevos = sorted((i for i in ultimos if i.intento > informes_desde), key=lambda i: i.intento)
     return Lectura(medidas, nuevos, resumen)
 

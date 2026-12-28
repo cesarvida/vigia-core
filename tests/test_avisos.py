@@ -110,6 +110,8 @@ def test_manda_el_resumen_leyendo_la_base_de_datos_sin_poder_escribir(
 ) -> None:
     avisos = guion("avisos")
     (tmp_path / "vigia_2026-12-25.dump").touch()
+    subida = tmp_path / "subida"
+    subida.write_text("vigia_2026-12-24.dump\n", encoding="utf-8")
     reloj = 0.0
     opciones: set[str] = set()
 
@@ -119,12 +121,14 @@ def test_manda_el_resumen_leyendo_la_base_de_datos_sin_poder_escribir(
         if reloj > MARGEN:
             raise Fin
 
-    def mirar(con: bd.Conexion, copias: Path, ahora: datetime, desde: datetime) -> Lectura:
+    def mirar(
+        con: bd.Conexion, copias: Path, ahora: datetime, desde: datetime, subida: Path
+    ) -> Lectura:
         for nombre in ("transaction_read_only", "statement_timeout"):
             fila = con.execute("SELECT current_setting(%s)", (nombre,)).fetchone()
             assert fila
             opciones.add(fila[0])
-        return leer(con, copias, ahora, desde)
+        return leer(con, copias, ahora, desde, subida)
 
     variables = {"DATABASE_URL": url_bd}
     monkeypatch.setattr(config, "variable", lambda n: variables.get(n, f"valor de {n}"))
@@ -134,9 +138,10 @@ def test_manda_el_resumen_leyendo_la_base_de_datos_sin_poder_escribir(
     monkeypatch.setattr(avisos.time, "sleep", esperar)
     memoria = str(tmp_path / "memoria.json")
     argumentos = ["avisos.py", "--resumen", "0", "--copias", str(tmp_path), "--memoria", memoria]
-    monkeypatch.setattr(sys, "argv", argumentos)
+    monkeypatch.setattr(sys, "argv", [*argumentos, "--subida", str(subida)])
     with pytest.raises(Fin):
         avisos.main()
     assert opciones == {"on", "20s"}
     # Antes avisa de que la ingesta está parada: la base de datos está vacía
     assert "Última copia: 2026-12-25" in falso.enviados[-1]
+    assert "Última copia fuera del ordenador: 2026-12-24" in falso.enviados[-1]

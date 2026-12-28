@@ -443,7 +443,7 @@ def foto(con: Conexion, ts: datetime) -> None:
 
 def test_la_base_vacia_se_puede_mirar(con: Conexion, tmp_path: Path) -> None:
     vistas = medidas(con, tmp_path / "no existe")
-    assert set(vistas) == set(LIMITES)
+    assert set(vistas) == set(LIMITES) - {"copia fuera"}  # sin ese servicio, no se vigila
     assert vistas["base de datos"].marca is None
     assert vistas["informes"].marca is None
     assert vistas["copia"].marca == "falta"
@@ -551,3 +551,23 @@ def test_la_copia_tiene_que_ser_la_de_hoy_en_utc(con: Conexion, tmp_path: Path) 
     # En España ya es 28, pero la copia lleva la fecha de UTC
     assert medidas(con, tmp_path, INICIO.replace(hour=23, minute=30))["copia"].marca is None
     assert medidas(con, tmp_path, INICIO + timedelta(hours=19))["copia"].marca == "falta"
+
+
+def test_la_copia_de_fuera_tiene_que_ser_la_ultima(con: Conexion, tmp_path: Path) -> None:
+    subida = tmp_path / "subida"
+
+    def fuera() -> str | None:
+        vistas = {m.clave: m for m in leer(con, tmp_path, INICIO, INICIO, subida).medidas}
+        return vistas["copia fuera"].marca
+
+    (tmp_path / "vigia_2026-12-26.dump").touch()
+    subida.write_text("vigia_2026-12-26.dump\n", encoding="utf-8")
+    assert fuera() is None  # la de hoy aún no se ha hecho: no hay nada que subir
+    (tmp_path / "vigia_2026-12-27.dump").touch()
+    pendiente = fuera()
+    assert pendiente
+    # Al día siguiente falta otra, pero la marca no cambia: si lo hiciera, no avisaría nunca
+    (tmp_path / "vigia_2026-12-28.dump").touch()
+    assert fuera() == pendiente
+    subida.write_text("vigia_2026-12-28.dump\n", encoding="utf-8")
+    assert fuera() is None

@@ -35,6 +35,7 @@ def main() -> None:
     opciones = argparse.ArgumentParser(description="Avisos al operador por Telegram")
     opciones.add_argument("--resumen", type=int, default=9, help="hora del resumen diario")
     opciones.add_argument("--copias", type=Path, default=Path("data/copias"))
+    opciones.add_argument("--subida", type=Path, default=Path("data/nube/subida"))
     opciones.add_argument("--memoria", type=Path, default=Path("data/avisos/memoria.json"))
     opciones.add_argument("--chats", action="store_true", help="quién ha escrito al bot, y termina")
     opciones.add_argument("--probar", action="store_true", help="envía un mensaje y termina")
@@ -61,7 +62,7 @@ def main() -> None:
         with bd.conectar(url) as con:
             con.execute("SET default_transaction_read_only = on")
             con.execute("SET statement_timeout = '20s'")
-            return leer(con, args.copias, ahora, informes_desde)
+            return leer(con, args.copias, ahora, informes_desde, args.subida)
 
     vigilante = Vigilante(mirar, telegram, args.memoria, args.resumen)
     while True:
