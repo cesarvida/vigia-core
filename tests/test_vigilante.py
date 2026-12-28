@@ -17,7 +17,7 @@ from vigia.calidad import Control, informes
 from vigia.calidad.informes import Informe
 from vigia.config import BASE
 from vigia.indexer import fotografiar
-from vigia.vigilante import LIMITES, MARGEN, Lectura, Medida, Vigilante, cargar, leer
+from vigia.vigilante import ARREGLADO, LIMITES, MARGEN, Lectura, Medida, Vigilante, cargar, leer
 
 MIN, HORA = 60, 3600
 LIMITE = LIMITES["ingesta"]
@@ -107,7 +107,7 @@ def test_un_aviso_al_pararse_y_otro_al_arreglarse(equipo: Equipo) -> None:
     equipo.pasan(10 * HORA)  # no lo repite
     assert equipo.nuevos() == []
     equipo.ingesta = True
-    equipo.pasan(9 * MIN)
+    equipo.pasan(ARREGLADO - MIN)
     assert equipo.nuevos() == []
     equipo.pasan(2 * MIN)
     assert equipo.nuevos() == ["🟢 Arreglado. Ingesta en marcha."]
@@ -201,7 +201,7 @@ def test_una_averia_avisada_antes_de_apagar_se_da_por_arreglada_al_volver(equipo
     assert len(equipo.nuevos()) == 1
     equipo.apagar(8 * HORA)
     equipo.ingesta = True
-    equipo.pasan(12 * MIN)
+    equipo.pasan(ARREGLADO + 2 * MIN)
     assert equipo.nuevos() == ["🟢 Arreglado. Ingesta en marcha."]
 
 
@@ -215,13 +215,13 @@ def test_con_la_base_de_datos_caida_un_solo_aviso(equipo: Equipo) -> None:
     [aviso] = equipo.nuevos()
     assert aviso.startswith("🔴 La base de datos no contesta")
     equipo.base = True
-    equipo.pasan(11 * MIN)
+    equipo.pasan(ARREGLADO + MIN)
     assert equipo.nuevos() == ["🟢 Arreglado. Base de datos en marcha."]
 
 
 def test_la_base_de_datos_no_se_da_por_arreglada_mientras_esta_caida(equipo: Equipo) -> None:
     equipo.pasan(HORA)
-    for caida, bien in ((4, 8), (6, 20)):
+    for caida, bien in ((4, 18), (6, 30)):
         equipo.base = False
         equipo.pasan(caida * MIN)
         equipo.base = True
@@ -253,7 +253,7 @@ def test_lo_que_falta_se_arregla_cuando_deja_de_faltar(equipo: Equipo) -> None:
     equipo.pasan(LIMITES["copia"] + MIN)
     assert equipo.nuevos() == ["🔴 Falta la copia. Lleva 2 h así con el equipo encendido."]
     equipo.otras = [Medida("copia", None, "Falta la copia", "Copia hecha")]
-    equipo.pasan(11 * MIN)
+    equipo.pasan(ARREGLADO + MIN)
     assert equipo.nuevos() == ["🟢 Arreglado. Copia hecha."]
 
 

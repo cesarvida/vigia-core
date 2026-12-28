@@ -6,7 +6,7 @@
 
 ## Contexto
 
-Hay que saber por Telegram si algo se para: la ingesta (más de 5 minutos), las fotos, los informes, la copia o la base de datos. Pero el equipo es un portátil que se apaga y se suspende a menudo, y al volver todo se recupera solo (ADR-004). `scripts/estado.py` mira cuánto hace, en hora real, que cada proceso no avanza: tras una noche suspendido dice «PARADO» hasta la primera vuelta. Con esa regla llegarían avisos falsos a diario, y un aviso que suele ser falso se deja de leer.
+Hay que saber por Telegram si algo se para: la ingesta, las fotos, los informes, la copia o la base de datos. Pero el equipo es un portátil que se apaga y se suspende a menudo, y al volver todo se recupera solo (ADR-004). `scripts/estado.py` mira cuánto hace, en hora real, que cada proceso no avanza: tras una noche suspendido dice «PARADO» hasta la primera vuelta. Con esa regla llegarían avisos falsos a diario, y un aviso que suele ser falso se deja de leer.
 
 ## Decisión
 
@@ -27,10 +27,10 @@ Un programa propio, `scripts/avisos.py`, que mira una vez por minuto y cuenta cu
 
 ## Consecuencias
 
-- Se ha probado con un simulador que mezcla al azar apagados, suspensiones, cortes de Internet y averías. En 3.500 días simulados no se quedó ninguna avería sin avisar y hubo 5 avisos falsos, todos de la ingesta justo después de fallar la base de datos.
-- La ingesta espera hasta 5 minutos y medio si el servicio de precios se queda colgado durante una foto. Entonces puede salir un aviso que se arregla solo.
+- Se ha probado con un simulador que mezcla al azar apagados, suspensiones, cortes de Internet y averías. En 3.500 días simulados no hubo ningún aviso falso ni se quedó ninguna avería sin avisar. En 4 casos, el «arreglado» llegó cuando eso mismo se acababa de parar otra vez.
+- La ingesta avisa a los 15 minutos, y no antes, porque espera hasta 5 minutos y medio si el servicio de precios se queda colgado durante una foto. Con un límite de 5 minutos salían avisos que se arreglaban solos.
 - Si Telegram entrega un mensaje pero su respuesta se pierde, el mensaje se repite: es mejor que perderlo.
-- Con el equipo recién encendido, una avería tarda unos 10 minutos en avisarse. Si falla a ratos, «arreglado» no llega hasta que pasa 10 minutos bien.
+- Con el equipo recién encendido, una avería tarda unos 10 minutos en avisarse. Si falla a ratos, «arreglado» no llega hasta que pasa 20 minutos bien.
 - Si Docker no arranca, no sale ningún mensaje: solo se nota porque falta el resumen.
 - Con el equipo apagado no se vigila nada. Tampoco hay nada en marcha que vigilar.
 - En un servidor que no se suspende funciona igual: los dos relojes corren a la vez.

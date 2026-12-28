@@ -58,7 +58,7 @@ PASO_MAXIMO = 2 * 60
 """Segundos. Entre dos vueltas pasa un minuto. Si la hora ha corrido esto de más, el equipo ha
 estado suspendido, y nunca se cuenta más que esto: el resto no lo ha visto nadie."""
 
-ARREGLADO = 10 * 60
+ARREGLADO = 20 * 60
 """Segundos seguidos sin pasar de su límite para dar algo por arreglado. Tiene que ser más que el
 límite de la ingesta: si no, lo que falla a ratos mandaría dos mensajes cada vez."""
 
@@ -66,7 +66,7 @@ MINUTOS, HORAS = 60, 3600
 
 LIMITES = {
     "base de datos": 3 * MINUTOS,
-    "ingesta": 5 * MINUTOS,
+    "ingesta": 15 * MINUTOS,
     "fotos": 2 * HORAS,
     "reglas": 6 * HORAS,
     "mercados": 48 * HORAS,
@@ -75,6 +75,8 @@ LIMITES = {
 }
 """Segundos despierto que puede llevar cada cosa sin avanzar.
 
+La ingesta avanza cada minuto, pero si el servicio de precios se cuelga durante una foto espera
+hasta 5 minutos y medio, y puede pasar varias veces seguidas.
 Las fotos son una por hora y salen con hasta 25 minutos de retraso. Los informes esperan a que estén
 todas, y cada uno tarda hasta 3 minutos: tras un mes apagado, hora y media. Si la copia falla, se
 repite a la hora."""
