@@ -147,12 +147,12 @@ docker logs -f vigia-nube
 
 Si usas los avisos, vuelve a crearlos para que vigilen también esto: `docker compose --profile avisos up -d --build avisos`.
 
-Para recuperarla en un equipo nuevo, copia `.env.example` a `.env`, pon una contraseña para la base de datos y las cuatro variables del almacén. **Hazlo antes de arrancar los servicios `directo` y `nube`**: si no, harían y subirían una copia de la base de datos vacía. Con `restic snapshots` en lugar de `restic restore` se ven todas las que hay, y cualquiera vale en el sitio de `latest`.
+Para recuperarla en un equipo nuevo, copia `.env.example` a `.env`, pon una contraseña para la base de datos y las cuatro variables del almacén. **Hazlo antes de arrancar los servicios `directo` y `nube`**: si no, harían y subirían una copia de la base de datos vacía. En Windows, con Git Bash:
 
 ```bash
-docker compose --profile nube run --rm -v ./data/copias:/salida --entrypoint restic nube restore latest:/copias --target /salida
-docker compose up -d --wait
-docker compose run --rm --entrypoint sh copias /db/restaurar.sh vigia_2026-12-28.dump vigia_nueva   # la que haya bajado
+bash scripts/recuperar_copia.sh vigia_nueva             # la última
+bash scripts/recuperar_copia.sh vigia_nueva 455dc933    # otra, de las que salen con la orden de abajo
+docker compose --profile nube run --rm --entrypoint restic nube snapshots --no-lock
 ```
 
 ## Estructura

@@ -33,4 +33,4 @@ Un servicio aparte, `nube`, que sube la última copia con [restic](https://resti
 - Si nunca se ha llegado a subir ninguna, los avisos no dicen nada: hay que mirar el log la primera vez.
 - Los 10 GB gratis darán para unos 11 meses, si las fotos siguen ocupando unos 30 MB al día. Cada copia las lleva todas, así que borrar las antiguas casi no libera sitio.
 - Si se rehace a mano la copia de un día, el servicio no se entera, porque el nombre no cambia: hay que ejecutar `subir.sh` una vez.
-- `restic check` no vuelve a bajar los datos. La prueba de que una copia sirve es recuperarla en otro equipo.
+- `restic check` no vuelve a bajar los datos. La prueba de que una copia sirve es recuperarla: `scripts/recuperar_copia.sh` lo hace en una base de datos nueva, y la CI lo ejecuta en cada cambio con un almacén de prueba.

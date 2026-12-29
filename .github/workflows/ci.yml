@@ -68,14 +68,15 @@ jobs:
             docker compose exec -T db psql -XU vigia -d "$bd" -tAc "$tablas"
           done | tee tablas.txt
           test "$(sort -u tablas.txt | wc -l)" -eq 1
-      - name: La copia cifrada sale y vuelve igual
+      - name: La copia cifrada sale y se recupera sin la original
+        env: # un almacén de prueba, dentro de un volumen de Docker
+          RESTIC_REPOSITORY: /estado/almacen
+          RESTIC_PASSWORD: prueba
         run: |
-          nube() {
-            docker compose run --rm -e RESTIC_REPOSITORY=/estado/almacen -e RESTIC_PASSWORD=prueba \
-              --entrypoint sh nube -c "$1"
-          }
-          nube "sh /db/subir.sh"
-          nube "restic restore latest:/copias --target /tmp/vuelta && cmp /tmp/vuelta/*.dump /copias/*.dump"
+          docker compose run --rm --entrypoint sh nube /db/subir.sh
+          sudo mv data/copias original # como en un equipo nuevo
+          bash scripts/recuperar_copia.sh de_la_nube
+          cmp data/copias/vigia_*.dump original/vigia_*.dump
       - name: Logs si falla
         if: failure()
         run: docker compose logs db
