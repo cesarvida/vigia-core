@@ -1,0 +1,7 @@
+# Los paneles se leen de esta carpeta. Para cambiar uno se edita su archivo, no la página.
+apiVersion: 1
+providers:
+  - name: Vigía
+    type: file
+    options:
+      path: /etc/grafana/paneles

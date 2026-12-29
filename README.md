@@ -124,6 +124,16 @@ docker logs vigia-avisos                                   # si algo falla, aqu�
 
 Para actualizar el servicio, repite la orden de `docker compose`: `--profile directo` no lo toca.
 
+### Panel de salud
+
+Un panel de [Grafana](https://grafana.com/oss/grafana/) enseña de un vistazo cuánto hace del último evento y de la última foto, si queda alguna por recuperar, por dónde va cada proceso y los informes de calidad. Lee con el mismo usuario que los avisos (pasos 2 y 4 de arriba):
+
+```bash
+docker compose --profile panel up -d grafana
+```
+
+Se abre en <http://127.0.0.1:3000>, solo desde este ordenador, sin contraseña y sin poder escribir datos. El panel está en `grafana/paneles/salud.json`; si lo cambias, `docker restart vigia-grafana`. Las copias no salen aquí, porque no están en la base de datos: su estado va en el resumen diario de los avisos.
+
 ### Copias de seguridad
 
 El servicio `copias` guarda una al día en `data/copias` y conserva las 14 últimas. No incluye los eventos ni los precios, que se pueden volver a descargar. Para recuperar una, siempre en una base de datos nueva:
@@ -132,7 +142,7 @@ El servicio `copias` guarda una al día en `data/copias` y conserva las 14 últi
 docker compose --profile directo exec copias sh /db/restaurar.sh vigia_2026-12-09.dump vigia_nueva
 ```
 
-Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4 de [Cargar los datos](#cargar-los-datos). Los precios se recuperan con `scripts/velas.py` y, cuando ya estén los eventos, con `scripts/tasas.py`. Si usas los avisos, repite también `scripts/usuarios.py` y `docker compose --profile avisos up -d avisos`: hasta entonces miran la base de datos antigua.
+Después hay que poner el nombre nuevo en `.env` (`POSTGRES_DB` y `DATABASE_URL`) y repetir los pasos 3 y 4 de [Cargar los datos](#cargar-los-datos). Los precios se recuperan con `scripts/velas.py` y, cuando ya estén los eventos, con `scripts/tasas.py`. Si usas los avisos, repite también `scripts/usuarios.py` y `docker compose --profile avisos up -d avisos`: hasta entonces miran la base de datos antigua. Igual con el panel: `docker compose --profile panel up -d grafana`.
 
 Una copia en el mismo disco no protege si se rompe el disco. El servicio `nube` sube cada copia, cifrada, a otro sitio, y solo envía lo nuevo ([ADR-007](docs/adr/0007-copias-cifradas-fuera.md)). Con [Backblaze B2](https://www.backblaze.com/cloud-storage) (10 GB gratis):
 
@@ -180,6 +190,7 @@ db/
 ├── migrations/    cambios del esquema, por orden: cada uno se aplica una vez
 ├── views/         vistas que traducen los eventos
 └── copias/        copias de seguridad
+grafana/           panel de salud: de dónde lee y qué enseña
 docs/adr/          decisiones de arquitectura y sus motivos
 tests/
 ```

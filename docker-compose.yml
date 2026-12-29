@@ -3,7 +3,8 @@
 # Solo los informes, sin tocar la ingesta:   docker compose --profile directo up -d --build calidad
 # Avisos por Telegram:     docker compose --profile avisos up -d --build avisos   (ver README)
 # Copias fuera, cifradas:  docker compose --profile nube up -d nube                (ver README)
-# Parar:                   docker compose --profile directo --profile avisos --profile nube down
+# Panel de salud:          docker compose --profile panel up -d grafana            (ver README)
+# Parar:                   docker compose --profile directo --profile avisos --profile nube --profile panel down
 # El esquema se crea y se pone al día con: uv run --env-file .env python scripts/migrar.py
 services:
   # PostgreSQL 16 + TimescaleDB.
@@ -165,6 +166,42 @@ services:
     healthcheck: # guarda su memoria en cada vuelta, una por minuto
       test: ["CMD-SHELL", "find data/avisos/memoria.json -mmin -10 | grep -q ."]
       start_period: 5m
+      interval: 5m
+    logging:
+      driver: local
+
+  # Panel con la salud de Vigía: http://127.0.0.1:3000, solo desde este ordenador. Sirve para mirar;
+  # avisar es cosa de «avisos» (ADR-006). No guarda nada: todo sale de los archivos de grafana/.
+  grafana:
+    profiles: [panel]
+    image: grafana/grafana:13.4.1
+    container_name: vigia-grafana
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      AVISOS_DB_PASSWORD: ${AVISOS_DB_PASSWORD:-}
+      # Se entra sin contraseña y solo se puede mirar: ni formulario ni usuario administrador
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/paneles/salud.json
+      # Que no pida ni mande nada a Internet
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/paneles:/etc/grafana/paneles:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health | grep -q ok"]
+      start_period: 1m
       interval: 5m
     logging:
       driver: local

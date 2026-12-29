@@ -1,0 +1,18 @@
+# La base de datos de Vigía, con el usuario de los avisos, que solo puede leer (scripts/usuarios.py).
+apiVersion: 1
+datasources:
+  - name: Vigía
+    uid: vigia
+    type: postgres
+    url: db:5432
+    user: vigia_avisos
+    isDefault: true
+    secureJsonData:
+      # Sin llaves: con ${…} o $__env{…}, Grafana estropea una contraseña que lleve un «$»
+      password: $AVISOS_DB_PASSWORD
+    jsonData:
+      database: $__env{POSTGRES_DB}
+      sslmode: disable # la conexión no sale de la red de Docker
+      postgresVersion: 1600
+      timescaledb: true
+      maxOpenConns: 3 # mirar el panel no debe quitarle sitio a la ingesta

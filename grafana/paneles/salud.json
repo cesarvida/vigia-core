@@ -1,0 +1,581 @@
+{
+  "uid": "salud",
+  "title": "Salud de Vigía",
+  "tags": [],
+  "timezone": "browser",
+  "editable": false,
+  "refresh": "1m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "schemaVersion": 41,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Último evento, hace",
+      "description": "El más reciente que ha traído la ingesta. «Poniéndose al día»: está bajando lo que falta de un parón, y puede tardar más de una hora. Si esa descarga se queda parada 15 minutos, sale en rojo.",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT coalesce(\n  (SELECT extract(epoch FROM now() - ts)::float8\n   FROM events_raw\n   WHERE NOT finalized AND chain_id = 8453\n   ORDER BY block DESC\n   LIMIT 1),\n  -- Bajando lo que falta de un parón no hay provisionales. Si eso también se para, cuánto lleva\n  (SELECT extract(epoch FROM now() - max(updated_at))::float8\n   FROM progress\n   WHERE chain_id = 8453 AND process LIKE 'eventos.%'\n   HAVING now() - max(updated_at) > interval '15 minutes')\n) AS hace"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "sin datos",
+          "unit": "dthms",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 300
+              },
+              {
+                "color": "red",
+                "value": 900
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "poniéndose al día",
+                  "color": "yellow"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Última foto del HF, hace",
+      "description": "Hay una por hora y sale con hasta 25 minutos de retraso: hasta una hora y media es normal.",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 5,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT extract(epoch FROM now() - max(ts))::float8 AS hace\nFROM positions_snapshot"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "sin datos",
+          "unit": "dthms",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5400
+              },
+              {
+                "color": "red",
+                "value": 7200
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "ninguna",
+                  "color": "red"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Fotos por recuperar",
+      "description": "Las horas sin foto, por un parón o porque la foto falla. La ingesta las hace sola, unas tres por minuto.",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 10,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT CASE WHEN max(ts) IS NOT NULL THEN\n  greatest(extract(epoch FROM date_trunc('hour', now()) - date_trunc('hour', max(ts))) / 3600 - 1, 0)::int\nEND AS horas\nFROM positions_snapshot"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "sin datos",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "sin fotos",
+                  "color": "red"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Último informe de calidad",
+      "description": "Con algún dato mal es FALLO, aunque falte algo por mirar. ATRASADO: ya tendría que haber uno más reciente. El detalle, en la tabla de abajo.",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT (\n  SELECT CASE\n    WHEN EXISTS (SELECT FROM quality_checks c\n      WHERE c.chain_id = r.chain_id AND c.day = r.day AND c.failures <> '{}') THEN 'failed'\n    WHEN r.day < (now() AT TIME ZONE 'UTC')::date - 2 THEN 'old'\n    ELSE r.result\n  END\n  FROM quality_reports r\n  WHERE r.chain_id = 8453\n  ORDER BY r.day DESC\n  LIMIT 1\n) AS resultado"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "sin datos",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "ok": {
+                  "text": "BIEN",
+                  "color": "green"
+                },
+                "failed": {
+                  "text": "FALLO",
+                  "color": "red"
+                },
+                "incomplete": {
+                  "text": "INCOMPLETO",
+                  "color": "yellow"
+                },
+                "old": {
+                  "text": "ATRASADO",
+                  "color": "yellow"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "ninguno",
+                  "color": "yellow"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Base de datos",
+      "description": "Lo que ocupa en el disco.",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT pg_database_size(current_database()) AS ocupa"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "sin datos",
+          "unit": "bytes",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Posiciones en cada foto",
+      "description": "Una barra por hora. Un hueco es una hora sin foto. La primera foto de cada día es más alta porque entran todas las posiciones; las demás, solo las que deben 100 USD o más.",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT date_trunc('hour', ts) AS time, max(n) AS posiciones\nFROM (\n  SELECT ts, count(*) AS n\n  FROM positions_snapshot\n  WHERE $__timeFilter(ts)\n  GROUP BY ts\n) fotos\nGROUP BY 1\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "barAlignment": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "timeFrom": "7d"
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Por dónde va cada proceso",
+      "description": "Las reglas de Aave y las fotos van una vez por hora, y los mercados se revisan una vez al día: que lleven un rato sin avanzar es normal.",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 9,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT process AS \"Proceso\", block AS \"Bloque\",\n  extract(epoch FROM now() - updated_at)::float8 AS \"Sin avanzar\"\nFROM progress\nWHERE chain_id = 8453\nORDER BY process"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sin avanzar"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dthms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bloque"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {}
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Los últimos 30 informes de calidad",
+      "description": "El informe entero de un día: scripts/informe_calidad.py AAAA-MM-DD",
+      "datasource": {
+        "type": "postgres",
+        "uid": "vigia"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 13,
+        "w": 15,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "vigia"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_char(day, 'DD-MM-YYYY') AS \"Día\", CASE WHEN bool_or(c.failures <> '{}') THEN 'failed' ELSE result END AS \"Resultado\",\n  count(c.name) FILTER (WHERE c.checked > 0 AND c.failures = '{}' AND c.unchecked = '{}') || ' de ' || count(c.name) AS \"Pasan\",\n  string_agg(c.name, '; ' ORDER BY c.position) FILTER (WHERE NOT (c.checked > 0 AND c.failures = '{}' AND c.unchecked = '{}')) AS \"No pasan\"\nFROM quality_reports\nLEFT JOIN quality_checks c USING (chain_id, day)\nWHERE chain_id = 8453\nGROUP BY day, result\nORDER BY day DESC\nLIMIT 30"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Resultado"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "text": "BIEN",
+                        "color": "green"
+                      },
+                      "failed": {
+                        "text": "FALLO",
+                        "color": "red"
+                      },
+                      "incomplete": {
+                        "text": "INCOMPLETO",
+                        "color": "yellow"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Día"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pasan"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      },
+      "options": {}
+    }
+  ]
+}
