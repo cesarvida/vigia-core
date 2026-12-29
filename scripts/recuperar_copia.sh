@@ -14,7 +14,6 @@ nube() {
   docker compose --profile nube run --rm -T -v ./data/copias:/salida --entrypoint restic nube --no-lock "$@"
 }
 
-mkdir -p data/copias
 copia=$(nube ls "$instantanea" | sed -n 's|^/copias/\(vigia_.*\.dump\)$|\1|p')
 [ -n "$copia" ] || {
   echo "En «$instantanea» no hay ninguna copia de Vigía" >&2
