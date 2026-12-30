@@ -16,11 +16,14 @@ Cada comprobación (``Medida``) tiene una marca:
 
 Para no molestar sin motivo:
 
-- Al encender, al despertar y al volver la conexión hay un ``MARGEN`` sin avisos nuevos, para que
-  los servicios se pongan al día.
+- Al encender y al despertar hay un ``MARGEN`` sin avisos nuevos, para que los servicios se pongan
+  al día.
+- El tiempo sin Internet no cuenta para lo que lo necesita (todo menos ``SIN_INTERNET``). Al volver
+  la conexión, cada cuenta sigue donde iba: los cortes no suman y, aunque sean muchos, una avería se
+  avisa en cuanto llega a su límite con conexión.
 - Si se para la base de datos o la ingesta, lo que depende de ellas deja de contar: un solo aviso.
-- En cada vuelta se pregunta a Telegram si contesta, aunque no haya nada que decir. Sin Internet la
-  ingesta también se para: hay que haber visto el corte para saber que no es una avería.
+- En cada vuelta se pregunta a Telegram si contesta, aunque no haya nada que decir: es como se sabe
+  si hay Internet. Si solo falla Telegram, también cuenta como corte. Quedan apuntados en el log.
 - De cada avería sale un mensaje al empezar y otro al arreglarse. Un mensaje que no llega no se
   guarda para luego: cuando vuelve la conexión se mira otra vez cómo está todo.
 """
@@ -52,7 +55,7 @@ ZONA = ZoneInfo("Europe/Madrid")
 """La hora que se escribe en los mensajes."""
 
 MARGEN = 10 * 60
-"""Segundos sin avisos nuevos tras encender, despertar o recuperar la conexión."""
+"""Segundos sin avisos nuevos tras encender o despertar."""
 
 PASO_MAXIMO = 2 * 60
 """Segundos. Entre dos vueltas pasa un minuto. Si la hora ha corrido esto de más, el equipo ha
@@ -74,14 +77,16 @@ LIMITES = {
     "copia": 2 * HORAS,
     "copia fuera": 12 * HORAS,
 }
-"""Segundos despierto que puede llevar cada cosa sin avanzar.
+"""Segundos que puede llevar cada cosa sin avanzar: despierto y, salvo ``SIN_INTERNET``, con red.
 
 La ingesta avanza cada minuto, pero si el servicio de precios se cuelga durante una foto espera
 hasta 5 minutos y medio, y puede pasar varias veces seguidas.
 Las fotos son una por hora y salen con hasta 25 minutos de retraso. Los informes esperan a que estén
 todas, y cada uno tarda hasta 3 minutos: tras un mes apagado, hora y media. Si la copia falla, se
-repite a la hora. La de fuera se reintenta cada 10 minutos, pero necesita Internet: medio día sin él
-no es una avería."""
+repite a la hora. La de fuera se reintenta cada 10 minutos, pero con mala conexión puede tardar."""
+
+SIN_INTERNET = {"base de datos", "copia"}
+"""Lo que avanza aunque no haya Internet. Para lo demás solo cuenta el tiempo con conexión."""
 
 
 class Medida(NamedTuple):
@@ -246,8 +251,8 @@ class Cuenta:
     """Lo que se sabe de una comprobación."""
 
     marca: str | None = None
-    quieta: float = 0  # segundos despierto con la misma marca
-    sana: float = 0  # segundos despierto sin pasar de su límite
+    quieta: float = 0  # segundos que cuentan (ver ``LIMITES``) con la misma marca
+    sana: float = 0  # segundos que cuentan sin pasar de su límite
     avisada: bool = False
 
 
@@ -315,7 +320,8 @@ class Vigilante:
         self.memoria = cargar(ruta, datetime.fromtimestamp(pared(), UTC))
         self._antes = (reloj(), pared())
         self._margen_desde = reloj()
-        self._sin_conexion = False
+        self._corte_desde: float | None = None  # si no hay conexión, desde cuándo
+        self._ingesta_al_dia = False  # ¿ha avanzado desde que se encendió o desde el último corte?
 
     def vuelta(self) -> None:
         paso = self._despierto()
@@ -327,13 +333,13 @@ class Vigilante:
             log.warning("%s: %s", motivo, e)  # la causa: caída, contraseña mala, usuario sin crear…
             caida = Medida("base de datos", "caída", motivo, "")
             lectura = Lectura([caida])
-        self._contar(lectura.medidas, paso)
-        if self._hay_conexion() and self.reloj() - self._margen_desde >= MARGEN:
+        conexion = self._hay_conexion()
+        self._contar(lectura.medidas, paso, conexion)
+        if conexion and self.reloj() - self._margen_desde >= MARGEN:
             try:
                 self._avisar(lectura, ahora)
             except NoEntregado as e:
                 log.warning("Mensaje sin entregar: %s", e)
-                self._sin_conexion = True
         guardar(self.ruta, self.memoria)
 
     def _despierto(self) -> float:
@@ -346,34 +352,43 @@ class Vigilante:
         return min(paso, PASO_MAXIMO)
 
     def _hay_conexion(self) -> bool:
-        """¿Contesta Telegram? Cuando vuelve a contestar, abre un margen: sin Internet la ingesta
-        también se para, y al volver necesita ponerse al día."""
+        """¿Contesta Telegram? Apunta en el log cuándo deja de contestar y cuándo vuelve."""
         hay = self.canal.contesta()
-        if hay and self._sin_conexion:
-            self._margen_desde = self.reloj()
-        self._sin_conexion = not hay
+        if hay and self._corte_desde is not None:
+            duracion = _duracion(self.reloj() - self._corte_desde)
+            log.info("Telegram vuelve a contestar, tras %s", duracion)
+            self._corte_desde = None
+        elif not hay:
+            if self._corte_desde is None:
+                log.warning("Telegram no contesta: sin Internet, caído o clave rechazada")
+                self._corte_desde = self.reloj()
+            self._ingesta_al_dia = False
         return hay
 
     def _parada(self, clave: str) -> bool:
         cuenta = self.memoria.cuentas.get(clave)
         return cuenta is not None and cuenta.quieta >= LIMITES[clave]
 
-    def _contar(self, medidas: Sequence[Medida], paso: float) -> None:
+    def _contar(self, medidas: Sequence[Medida], paso: float, conexion: bool) -> None:
         for m in medidas:
+            cuenta = paso if conexion or m.clave in SIN_INTERNET else 0
             c = self.memoria.cuentas.setdefault(m.clave, Cuenta(m.marca))
+            if m.clave == "ingesta" and m.marca != c.marca:
+                self._ingesta_al_dia = True
             if m.marca is None or m.marca != c.marca:
                 c.quieta = 0
             elif not m.pausa and not any(self._parada(d) for d in m.depende):
-                c.quieta += paso
+                c.quieta += cuenta
             c.marca = m.marca
-            c.sana = 0 if self._parada(m.clave) else c.sana + paso
+            c.sana = 0 if self._parada(m.clave) else c.sana + cuenta
 
     def _avisar(self, lectura: Lectura, ahora: datetime) -> None:
         for m in lectura.medidas:
             c = self.memoria.cuentas[m.clave]
             if self._parada(m.clave) and not c.avisada:
                 lleva = _duracion(c.quieta)
-                self._enviar(f"🔴 {m.mal}. Lleva {lleva} así con el equipo encendido.")
+                red = "" if m.clave in SIN_INTERNET else " y con Internet"
+                self._enviar(f"🔴 {m.mal}. Lleva {lleva} así con el equipo encendido{red}.")
                 c.avisada = True
             elif c.avisada and m.bien and c.sana >= ARREGLADO:
                 self._enviar(f"🟢 Arreglado. {m.bien}.")
@@ -382,7 +397,10 @@ class Vigilante:
             self._avisar_informe(i)
             self.memoria.informes_hasta = i.intento.isoformat()
         hoy = ahora.astimezone(ZONA)
-        if lectura.resumen and hoy.hour >= self.hora_resumen:
+        # Tras un corte o al encender aún no se sabe si la ingesta funciona. Hasta que avance, o se
+        # avise de que está parada, el resumen podría decir «funciona» sin ser verdad
+        se_sabe = self._ingesta_al_dia or self.memoria.cuentas["ingesta"].avisada
+        if lectura.resumen and hoy.hour >= self.hora_resumen and se_sabe:
             self._resumir(lectura, hoy.date())
 
     def _avisar_informe(self, i: Informe) -> None:

@@ -102,7 +102,7 @@ def test_un_aviso_al_pararse_y_otro_al_arreglarse(equipo: Equipo) -> None:
     assert equipo.nuevos() == []
     equipo.pasan(MIN)
     assert equipo.nuevos() == [
-        f"🔴 Ingesta parada. Lleva {LIMITE // MIN} min así con el equipo encendido.",
+        f"🔴 Ingesta parada. Lleva {LIMITE // MIN} min así con el equipo encendido y con Internet.",
     ]
     equipo.pasan(10 * HORA)  # no lo repite
     assert equipo.nuevos() == []
@@ -191,7 +191,9 @@ def test_el_plazo_sigue_contando_aunque_se_apague_cada_poco(equipo: Equipo) -> N
     equipo.pasan(28 * MIN)
     assert equipo.nuevos() == []
     equipo.pasan(MIN)
-    assert equipo.nuevos() == ["🔴 Sin fotos. Lleva 2 h así con el equipo encendido."]
+    assert equipo.nuevos() == [
+        "🔴 Sin fotos. Lleva 2 h así con el equipo encendido y con Internet."
+    ]
 
 
 def test_una_averia_avisada_antes_de_apagar_se_da_por_arreglada_al_volver(equipo: Equipo) -> None:
@@ -247,7 +249,7 @@ def test_con_la_ingesta_parada_lo_que_depende_de_ella_no_cuenta(equipo: Equipo) 
     equipo.ingesta = False
     equipo.pasan(48 * HORA)
     assert equipo.nuevos() == [
-        f"🔴 Ingesta parada. Lleva {max(MARGEN, LIMITE) // MIN} min así con el equipo encendido.",
+        f"🔴 Ingesta parada. Lleva {LIMITE // MIN} min así con el equipo encendido y con Internet.",
     ]
 
 
@@ -319,10 +321,135 @@ def test_si_al_volver_internet_sigue_mal_se_avisa(equipo: Equipo) -> None:
     equipo.internet = equipo.ingesta = False
     equipo.pasan(3 * HORA)
     equipo.internet = True
-    equipo.pasan(9 * MIN)
+    equipo.pasan(LIMITE - MIN)
     assert equipo.nuevos() == []
-    equipo.pasan(3 * MIN)
+    equipo.pasan(MIN)
     assert len(equipo.nuevos()) == 1
+
+
+def con_cortes(equipo: Equipo, vueltas: int, con_red: int, sin_red: int) -> None:
+    """``vueltas`` veces: tantos minutos con conexión y tantos sin ella."""
+    for _ in range(vueltas):
+        equipo.internet = True
+        equipo.pasan(con_red * MIN)
+        equipo.internet = False
+        equipo.pasan(sin_red * MIN)
+    equipo.internet = True
+
+
+@pytest.mark.parametrize(("con_red", "sin_red"), [(9, 1), (5, 5), (1, 1), (2, 30)])
+def test_muchos_cortes_no_esconden_una_averia(equipo: Equipo, con_red: int, sin_red: int) -> None:
+    """Antes, cada reconexión abría 10 minutos sin avisos: con cortes seguidos no salía ninguno."""
+    equipo.pasan(HORA)
+    equipo.ingesta = False
+    con_cortes(equipo, LIMITE // MIN // con_red + 1, con_red, sin_red)
+    [aviso] = equipo.nuevos()
+    assert aviso.startswith("🔴 Ingesta parada")
+
+
+def test_con_cortes_se_avisa_igual_de_lo_que_no_necesita_internet(equipo: Equipo) -> None:
+    equipo.pasan(HORA)
+    equipo.base = False
+    con_cortes(equipo, 3, 1, 1)
+    [aviso] = equipo.nuevos()
+    assert aviso.startswith("🔴 La base de datos no contesta")
+
+
+@pytest.mark.parametrize(("con_red", "sin_red"), [(9, 1), (5, 5), (3, 20)])
+def test_muchos_cortes_no_dan_avisos_falsos(equipo: Equipo, con_red: int, sin_red: int) -> None:
+    """La ingesta avanza cuando hay red. Tras cada corte, un par de minutos poniéndose al día."""
+    equipo.pasan(15 * MIN)
+    for _ in range(12):
+        equipo.internet, equipo.ingesta = True, False
+        equipo.pasan((con_red - 1) * MIN if con_red < 4 else 2 * MIN)
+        equipo.ingesta = True
+        equipo.pasan((1 if con_red < 4 else con_red - 2) * MIN)
+        equipo.internet = False
+        equipo.pasan(sin_red * MIN)
+    assert equipo.nuevos() == []
+
+
+def test_sin_internet_no_se_da_nada_por_arreglado(equipo: Equipo) -> None:
+    equipo.pasan(HORA)
+    equipo.ingesta = False
+    equipo.pasan(LIMITE)
+    assert len(equipo.nuevos()) == 1
+    equipo.ingesta = True
+    equipo.pasan(MIN)
+    equipo.internet = False
+    equipo.pasan(3 * HORA)
+    equipo.internet = True
+    equipo.pasan(ARREGLADO - 2 * MIN)
+    assert equipo.nuevos() == []
+    equipo.pasan(2 * MIN)
+    assert equipo.nuevos() == ["🟢 Arreglado. Ingesta en marcha."]
+
+
+def test_tras_un_corte_el_resumen_espera_a_que_la_ingesta_avance(equipo: Equipo) -> None:
+    equipo.pasan(5 * HORA)  # ya son las 11 en España
+    equipo.internet = False
+    equipo.pasan(3 * HORA)
+    equipo.resumen = ["Último evento: hace 0 min"]
+    equipo.internet, equipo.ingesta = True, False
+    for foto in ("8:00", "9:00"):  # que avance otra cosa no basta
+        equipo.otras = [Medida("fotos", foto, "No salen las fotos", "Salen")]
+        equipo.pasan(3 * MIN)
+    assert equipo.nuevos() == []
+    equipo.ingesta = True
+    equipo.pasan(MIN)
+    assert equipo.nuevos() == ["🟢 Vigía funciona.\nÚltimo evento: hace 0 min"]
+
+
+@pytest.mark.parametrize("apagado", [False, True])
+def test_el_resumen_no_dice_que_funciona_justo_antes_del_aviso(
+    equipo: Equipo, apagado: bool
+) -> None:
+    """La ingesta se rompe durante un corte o un apagado: primero el aviso y luego el resumen."""
+    equipo.pasan(5 * HORA)
+    equipo.ingesta = False
+    if apagado:
+        equipo.apagar(3 * HORA)
+    else:
+        equipo.internet = False
+        equipo.pasan(3 * HORA)
+        equipo.internet = True
+    equipo.resumen = ["Último evento: hace 3 h"]
+    equipo.pasan(HORA)
+    aviso, resumen = equipo.nuevos()
+    assert aviso.startswith("🔴 Ingesta parada")
+    assert resumen == "🔴 Ingesta parada.\nÚltimo evento: hace 3 h"
+
+
+@pytest.mark.parametrize(("con_red", "sin_red"), [(1, 1), (4, 5), (2, 30)])
+def test_con_cortes_todo_el_dia_el_resumen_sale(equipo: Equipo, con_red: int, sin_red: int) -> None:
+    con_cortes(equipo, 5 * HORA // MIN // (con_red + sin_red), con_red, sin_red)
+    equipo.resumen = ["Última copia: ninguna"]
+    con_cortes(equipo, 5, con_red, sin_red)
+    assert equipo.nuevos() == ["🟢 Vigía funciona.\nÚltima copia: ninguna"]
+
+
+@pytest.mark.parametrize("clave", sorted(LIMITES.keys() - {"base de datos", "ingesta"}))
+def test_sin_internet_solo_cuenta_lo_que_no_lo_necesita(equipo: Equipo, clave: str) -> None:
+    """Horas sin wifi no son una avería de las fotos ni de la copia de fuera; de la local, sí."""
+    equipo.otras = [Medida(clave, "falta", "No sale", "Sale")]
+    equipo.pasan(HORA)
+    equipo.internet = False
+    equipo.pasan(LIMITES[clave])
+    equipo.internet = True
+    equipo.pasan(MIN)
+    assert bool(equipo.nuevos()) == (clave == "copia")
+
+
+def test_los_cortes_quedan_apuntados_en_el_log(
+    equipo: Equipo, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    con_cortes(equipo, 2, 5, 3)
+    equipo.pasan(MIN)
+    assert [r.getMessage() for r in caplog.records] == [
+        "Telegram no contesta: sin Internet, caído o clave rechazada",
+        "Telegram vuelve a contestar, tras 3 min",
+    ] * 2
 
 
 def informe(dia: int, resultado: str, intento: datetime) -> Informe:

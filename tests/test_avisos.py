@@ -12,7 +12,7 @@ from ayudas import guion
 from vigia import bd, config
 from vigia.alerts import telegram
 from vigia.alerts.telegram import NoEntregado
-from vigia.vigilante import MARGEN, Lectura, Vigilante, leer
+from vigia.vigilante import LIMITES, Lectura, Vigilante, leer
 
 
 class Fin(Exception):
@@ -118,7 +118,7 @@ def test_manda_el_resumen_leyendo_la_base_de_datos_sin_poder_escribir(
     def esperar(segundos: float) -> None:
         nonlocal reloj
         reloj += segundos
-        if reloj > MARGEN:
+        if reloj > LIMITES["ingesta"]:
             raise Fin
 
     def mirar(
@@ -142,6 +142,8 @@ def test_manda_el_resumen_leyendo_la_base_de_datos_sin_poder_escribir(
     with pytest.raises(Fin):
         avisos.main()
     assert opciones == {"on", "20s"}
-    # Antes avisa de que la ingesta está parada: la base de datos está vacía
+    # La base de datos está vacía: primero avisa de que la ingesta está parada
+    assert len(falso.enviados) == 2
+    assert falso.enviados[0].startswith("🔴 La ingesta no trae bloques nuevos")
     assert "Última copia: 2026-12-25" in falso.enviados[-1]
     assert "Última copia fuera del ordenador: 2026-12-24" in falso.enviados[-1]

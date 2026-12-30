@@ -8,9 +8,9 @@ Uso (desde la raíz de vigia-core):
 Para prepararlo: crear un bot con @BotFather, poner su clave en ``TELEGRAM_BOT_TOKEN`` (.env),
 escribirle cualquier cosa y poner en ``TELEGRAM_CHAT_ID`` el número que dice ``--chats``.
 
-Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto. Qué se
-vigila y con qué límites, en ``vigia.vigilante``. Una vez al día, a partir de la hora de
-``--resumen`` (la de España), manda además cómo va todo.
+Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto y, para
+lo que necesita Internet, con conexión. Qué se vigila y con qué límites, en ``vigia.vigilante``. Una
+vez al día, a partir de la hora de ``--resumen`` (la de España), manda además cómo va todo.
 """
 
 import argparse

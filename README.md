@@ -103,7 +103,7 @@ Con los datos dentro:
 
 ### Avisos al operador
 
-`scripts/avisos.py` escribe por Telegram si se para la ingesta, faltan fotos, informes o la copia del día, la copia no sale del ordenador, o no contesta la base de datos. Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto ([ADR-006](docs/adr/0006-avisos-al-operador.md)). Para ponerlo en marcha:
+`scripts/avisos.py` escribe por Telegram si se para la ingesta, faltan fotos, informes o la copia del día, la copia no sale del ordenador, o no contesta la base de datos. Apagar o suspender el equipo no es una avería: solo cuenta el tiempo que está despierto y, para lo que necesita Internet, con conexión ([ADR-006](docs/adr/0006-avisos-al-operador.md)). Para ponerlo en marcha:
 
 1. Crea un bot con [@BotFather](https://t.me/BotFather), pon su clave en `TELEGRAM_BOT_TOKEN` (`.env`) y escríbele cualquier cosa.
 2. Inventa una contraseña y ponla en `AVISOS_DB_PASSWORD`: es la del usuario con el que leerá la base de datos, que no puede cambiar nada.
