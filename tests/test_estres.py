@@ -1,19 +1,22 @@
-"""La prueba de estrés de Morpho: la tabla del plan (sección 9.5), los límites y los redondeos.
+"""La prueba de estrés. Primero, Morpho: la tabla del plan (sección 9.5), los límites y redondeos.
 
 Después, carteras **sintéticas**: inventadas, con un resultado que se sabe de antemano. Dicen si el
-motor calcula bien, no lo que pasará en un mercado. Y, al final, lo que tiene que cumplirse siempre.
+motor calcula bien, no lo que pasará en un mercado. Y lo que tiene que cumplirse siempre. Al final,
+una caída por activo y las cuentas de Aave.
 """
 
+from collections.abc import Mapping, Sequence
 from fractions import Fraction
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from vigia.indexer.aave_posiciones import RAY, V3_5, Posicion, Reglas
 from vigia.indexer.mercados import lif_wad
 from vigia.indexer.morpho_posiciones import DeudaMercado
-from vigia.risk import estres, salud
-from vigia.risk.salud import ESCALA_ORACULO_MORPHO, WAD
+from vigia.risk import estres, fotos, salud
+from vigia.risk.salud import ESCALA_ORACULO_MORPHO, WAD, SaldoAave
 
 CBBTC = 10**8
 USDC = 10**6
@@ -289,3 +292,150 @@ def test_es_lo_que_apuntaria_el_contrato_o_una_unidad_mas(
     precio = deuda * cubre * ESCALA_ORACULO_MORPHO // (1_000 * garantia)
     contrato = _liquidar(garantia, participaciones, precio, lltv, mercado)
     assert estres.incobrable(garantia, deuda, precio, lltv) - contrato in (0, 1)
+
+
+# ------------------------------------------------------------------------ Una caída por activo
+
+
+def test_si_la_garantia_y_la_deuda_caen_lo_mismo_el_precio_no_cambia() -> None:
+    """El de Morpho es el de una frente a la otra: 20 WETH por cbBTC."""
+    precio = 20 * 10**18 * ESCALA_ORACULO_MORPHO // CBBTC
+    assert estres.precio_relativo(precio, -2_000, -2_000) == precio
+    assert estres.precio_relativo(precio, -2_000, 0) == estres.precio_tras(precio, -2_000)
+    assert estres.precio_relativo(precio, 0, 2_500) == precio * 4 // 5  # lo que se debe sube
+    assert estres.precio_relativo(precio, -1_000, -4_000) == precio * 3 // 2
+    assert estres.precio_relativo(10, -5_000, 5_000) == 3  # 10 · 0,5 / 1,5, hacia abajo
+    assert estres.precio_relativo(5, -5_000, -5_000) == 5  # redondeando dos veces daría 4
+    with pytest.raises(ValueError, match="100 %"):
+        estres.precio_relativo(precio, 0, -10_000)
+
+
+WETH, WSTETH, LBTC, DOLAR, SYRUP = (bytes([i]) * 20 for i in range(1, 6))
+PRECIOS = {
+    WETH: 2_100 * 10**8, WSTETH: 2_020 * 10**8, LBTC: 100_000 * 10**8, DOLAR: 10**8, SYRUP: 10**8,
+}  # fmt: skip
+REGLAS = Reglas(
+    liquidacion={
+        WETH: (8_400, 10_500), WSTETH: (7_900, 10_600), LBTC: (7_300, 10_850),
+        DOLAR: (7_800, 10_500), SYRUP: (0, 0),
+    },
+    decimales={WETH: 18, WSTETH: 18, LBTC: 8, DOLAR: 6, SYRUP: 6},
+    emodes={8: (9_500, 10_100, frozenset({WSTETH})), 11: (9_200, 10_400, frozenset({SYRUP}))},
+)  # fmt: skip
+"""Como las de Base el 1-ene-2027. SYRUP solo es garantía dentro de su e-Mode."""
+
+
+def cuenta(
+    cambios: Mapping[bytes, int], *saldos: tuple[bytes, int, int], emode: int = 0, usa: bool = True
+) -> Sequence[SaldoAave]:
+    """Saldos (activo, depositado, deuda) tras el salto de precios, como los calcula una foto."""
+    posiciones = [Posicion(a, b"", dep, deuda, usa, emode) for a, dep, deuda in saldos]
+    indices = dict.fromkeys(PRECIOS, (RAY, RAY))
+    return fotos.saldos_aave(
+        posiciones, indices, estres.precios_tras(PRECIOS, cambios), REGLAS, V3_5
+    )
+
+
+@pytest.mark.parametrize(
+    ("cambios", "hf", "incobrable"),
+    [
+        ({}, 1.014576, None),
+        ({WETH: -1_000}, 0.961121, 0),  # se recuperan 1.800 + 2.000
+        ({LBTC: -1_000}, 0.966573, 0),
+        ({WETH: -5_000}, 0.747303, 300),  # 1.000 + 2.000
+        ({WETH: -5_000, LBTC: -5_000}, 0.507288, 1_300),  # 1.000 + 1.000
+        ({DOLAR: 2_500}, 0.811661, 125),  # sube lo que se debe: 4.125 frente a 4.000
+    ],
+)
+def test_en_aave_cada_garantia_se_vende_con_su_premio(
+    cambios: Mapping[bytes, int], hf: float, incobrable: int | None
+) -> None:
+    """2.100 $ de WETH y 2.170 de LBTC: con premios del 5 y del 8,5 %, 2.000 cada una.
+
+    Se deben 3.300 $. ``None``: la cuenta está sana.
+    """
+    saldos = cuenta(cambios, (WETH, 10**18, 0), (LBTC, 2_170_000, 0), (DOLAR, 0, 3_300 * USDC))
+    debe = 3_300 * estres.precios_tras(PRECIOS, cambios)[DOLAR]
+    assert salud.aave(saldos) / WAD == pytest.approx(hf, abs=1e-6)
+    assert estres.deuda_en_riesgo_aave([saldos]) == (0 if incobrable is None else debe)
+    assert estres.deuda_incobrable_aave([saldos]) == (incobrable or 0) * 10**8
+
+
+def test_con_garantia_y_deuda_parecidas_importa_la_una_frente_a_la_otra() -> None:
+    """10 wstETH (20.200 $) contra 19.000 $ en WETH, en e-Mode: premio del 1 %, HF 1,01."""
+    saldos = ((WSTETH, 10 * 10**18, 0), (WETH, 0, 19 * 10**18 * 10 // 21))
+    juntos = cuenta({WSTETH: -3_000, WETH: -3_000}, *saldos, emode=8)
+    assert salud.aave(juntos) / WAD == pytest.approx(1.01, abs=1e-9)
+    assert estres.deuda_en_riesgo_aave([juntos]) == 0
+    sola = cuenta({WSTETH: -1_000}, *saldos, emode=8)
+    assert estres.incobrable_aave(sola) == 1_000 * 10**8  # se recuperan 18.000
+    # Fuera del e-Mode, el premio es del 6 %: 18.180 / 1,06 = 17.150,94
+    fuera = cuenta({WSTETH: -1_000}, *saldos)
+    assert estres.incobrable_aave(fuera) / 10**8 == pytest.approx(1_849.06, abs=0.01)
+
+
+def test_solo_cuenta_lo_que_sirve_de_garantia() -> None:
+    """SYRUP vale en su e-Mode (1.040 $ / 1,04 = 1.000). Lo no activado no se puede quitar."""
+    saldos = ((SYRUP, 1_040 * USDC, 0), (DOLAR, 0, 1_010 * USDC))
+    assert estres.incobrable_aave(cuenta({}, *saldos, emode=11)) == 10 * 10**8
+    assert estres.incobrable_aave(cuenta({}, *saldos)) == 1_010 * 10**8
+    assert estres.incobrable_aave(cuenta({}, *saldos, emode=11, usa=False)) == 1_010 * 10**8
+
+
+def test_el_mismo_activo_puede_ser_garantia_y_deuda() -> None:
+    """10 WETH de garantía; se deben 1 WETH y 12.000 $. A mitad de precio: 13.050 - 10.000."""
+    saldos = cuenta({WETH: -5_000}, (WETH, 10**19, 10**18), (DOLAR, 0, 12_000 * USDC))
+    assert estres.deuda_en_riesgo_aave([saldos]) == 13_050 * 10**8
+    assert estres.deuda_incobrable_aave([saldos]) == 3_050 * 10**8
+
+
+def test_lo_que_sobra_en_una_cuenta_no_paga_lo_que_falta_en_otra() -> None:
+    rica = cuenta({}, (WETH, 10**21, 0), (DOLAR, 0, USDC))
+    rota = cuenta({}, (WETH, 10**18, 0), (DOLAR, 0, 2_100 * USDC))
+    sin_deuda = cuenta({}, (WETH, 10**18, 0))
+    cuentas = [rica, rota, sin_deuda, rota]
+    assert estres.deuda_en_riesgo_aave(cuentas) == 2 * 2_100 * 10**8
+    assert estres.deuda_incobrable_aave(cuentas) == 2 * 100 * 10**8
+
+
+def test_en_aave_justo_en_1_tampoco_es_liquidable() -> None:
+    """100 $ con un umbral del 80 %: se pueden deber 80."""
+    garantia = SaldoAave(100, 0, True, 10**8, 0, 8_000, 10_500)
+    al_limite, pasada = (SaldoAave(0, d, False, 10**8, 0, 0) for d in (80, 81))
+    assert estres.deuda_en_riesgo_aave([[garantia, al_limite]]) == 0
+    assert estres.deuda_en_riesgo_aave([[garantia, pasada]]) == 81 * 10**8
+
+
+def test_sin_el_premio_no_se_inventa_la_perdida() -> None:
+    """Un 0 sin avisar diría que no se recupera nada, o que se recupera todo."""
+    garantia = SaldoAave(100, 0, True, 10**8, 0, 8_000)
+    deuda = SaldoAave(0, 200, True, 10**8, 0, 0)
+    with pytest.raises(ValueError, match="premio"):
+        estres.incobrable_aave([garantia, deuda])
+
+
+REALES = [  # umbral y premio: los activos de Base y sus e-Modes, el 1-ene-2027
+    (8_400, 10_500), (7_900, 10_750), (7_900, 10_600), (7_700, 10_750), (8_400, 10_600),
+    (10, 10_750), (7_300, 10_850), (6_500, 11_000), (9_300, 10_200), (9_500, 10_100),
+    (8_500, 10_400), (9_500, 10_200),
+]  # fmt: skip
+
+
+@settings(max_examples=1000)
+@given(
+    garantias=st.lists(st.tuples(st.sampled_from(REALES), st.integers(1, 10**12)), max_size=6),
+    falta=st.integers(-(10**15), 10**15),
+    trozos=st.integers(1, 3),
+)
+def test_una_cuenta_hecha_al_reves_pierde_lo_que_se_eligio(
+    garantias: list[tuple[tuple[int, int], int]], falta: int, trozos: int
+) -> None:
+    """Se elige cuánto se recupera de cada garantía y cuánto falta, y de ahí sale lo demás."""
+    saldos = [SaldoAave(k * premio, 0, True, 10**8, 8, lt, premio) for (lt, premio), k in garantias]
+    deuda = max(0, sum(k for _, k in garantias) * 10_000 + falta)
+    partes = [deuda // trozos] * (trozos - 1)
+    for parte in (*partes, deuda - sum(partes)):  # da igual en cuántos activos se deba
+        saldos.append(SaldoAave(0, parte, False, 10**8, 8, 8_000, 10_500))
+    assert estres.incobrable_aave(saldos) == max(0, falta)
+    if falta > 0:
+        assert estres.deuda_en_riesgo_aave([saldos]) == deuda
