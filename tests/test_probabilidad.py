@@ -1,5 +1,5 @@
 """La probabilidad de tocar HF = 1: la tabla del plan (sección 9.3), los casos límite y lo que tiene
-que cumplirse con cualquier número."""
+que cumplirse con cualquier número. Y las dos formas de medir lo lejos que está: distancia y z."""
 
 import time
 
@@ -9,7 +9,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from vigia.risk import salud
-from vigia.risk.probabilidad import p_liq
+from vigia.risk.probabilidad import distancia, p_liq, z
 
 INF = float("inf")
 NAN = float("nan")
@@ -162,3 +162,59 @@ def test_es_la_suma_de_tocar_la_barrera_en_cada_instante(
         * np.exp(-((barrera - deriva * dias) ** 2) / (2 * sigma**2 * dias))
     )
     assert p_liq(hf, sigma, horas) == pytest.approx(np.trapezoid(densidad, dias), abs=1e-5)
+
+
+def test_un_plazo_negativo_avisa_y_no_da_una_cifra() -> None:
+    for medida in (p_liq, z):
+        with pytest.warns(RuntimeWarning):
+            assert np.isnan(medida(1.05, 0.06, -24))
+
+
+def test_la_distancia_es_la_de_la_tabla_del_plan() -> None:
+    """Sección 9.2: la caída del precio que lleva a la liquidación, en %."""
+    hf = np.array([1.02, 1.05, 1.10, 1.15, 1.20, 1.30, 1.50])
+    esperada = [1.96, 4.76, 9.09, 13.04, 16.67, 23.08, 33.33]
+    np.testing.assert_allclose(100 * distancia(hf), esperada, rtol=0, atol=0.005)
+
+
+@given(hf=st.floats(0.5, 5))
+def test_si_el_precio_cae_la_distancia_el_hf_queda_en_1(hf: float) -> None:
+    """Con el HF de verdad, el de ``salud``. Si ya está por debajo de 1, el precio sube."""
+    lltv, garantia = 86 * salud.WAD // 100, 10**24
+    precio = salud.ESCALA_ORACULO_MORPHO
+    deuda = int(garantia * 0.86 / hf)
+    despues = int(precio * (1 - float(distancia(hf))))
+    assert salud.morpho(garantia, deuda, despues, lltv) / salud.WAD == pytest.approx(1, abs=1e-9)
+
+
+@pytest.mark.filterwarnings("error")
+def test_la_distancia_en_los_casos_limite() -> None:
+    hf = np.array([0.0, 1.0, INF, NAN])
+    np.testing.assert_array_equal(distancia(hf), [-INF, 0, 1, NAN])
+
+
+def test_z_cuenta_los_movimientos_normales_que_faltan() -> None:
+    """ln 1,05 = 0,04879: con un 6 % diario, 0,81 movimientos; en 4 días, la mitad."""
+    assert z(1.05, 0.06, 24) == pytest.approx(0.8132, abs=5e-5)
+    assert z(1.05, 0.06, 96) == pytest.approx(0.4066, abs=5e-5)
+    assert z(0.9, 0.06, 24) == pytest.approx(-1.756, abs=5e-4)  # ya la ha pasado
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize(
+    ("hf", "sigma_d", "esperada"),
+    [
+        (1.0, 0.06, 0),
+        (1.0, 0.0, 0),  # ya está en la barrera, aunque nada se mueva
+        (0.0, 0.06, -INF),
+        (0.9, 0.0, -INF),
+        (1.05, 0.0, INF),
+        (1.05, -0.0, INF),
+        (INF, 0.06, INF),
+        (INF, NAN, INF),  # sin deuda, da igual la volatilidad
+        (NAN, 0.06, NAN),
+        (1.05, NAN, NAN),
+    ],
+)
+def test_z_en_los_casos_limite(hf: float, sigma_d: float, esperada: float) -> None:
+    np.testing.assert_array_equal(z(hf, sigma_d, 24), esperada)
