@@ -1,15 +1,26 @@
-"""La probabilidad de tocar HF = 1, contra la tabla del plan (sección 9.3)."""
+"""La probabilidad de tocar HF = 1: la tabla del plan (sección 9.3), los casos límite y lo que tiene
+que cumplirse con cualquier número."""
 
 import time
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from vigia.risk import salud
 from vigia.risk.probabilidad import p_liq
 
 INF = float("inf")
 NAN = float("nan")
+
+# Posiciones con un riesgo que no es ni 0 ni 1, donde una propiedad tiene algo que comprobar: con
+# rangos más anchos se cumple sola en casi todos los ejemplos. Los extremos van en sus propios tests
+HF = st.floats(0.99, 1.3)
+SIGMA = st.floats(0.02, 0.2)
+HORAS = st.floats(6, 24 * 7)
+RUIDO = 1e-12
+"""Lo que se perdona al comparar: el redondeo puede mover la última cifra."""
 
 SIGMAS = (0.02, 0.04, 0.06)
 TABLA = {  # HF: % a 24 h y % a 72 h, con cada sigma
@@ -102,3 +113,32 @@ def test_un_millon_de_posiciones_en_menos_de_un_segundo() -> None:
     p = p_liq(hf, sigma, 24)
     assert time.perf_counter() - inicio < 1
     assert p.shape == hf.shape and ((p >= 0) & (p <= 1)).all()
+
+
+@settings(max_examples=1000)
+@given(hf=st.tuples(HF, HF).map(sorted), sigma=SIGMA, horas=HORAS)
+def test_con_mas_hf_nunca_hay_mas_riesgo(hf: list[float], sigma: float, horas: float) -> None:
+    menor, mayor = p_liq(hf, sigma, horas)
+    assert mayor <= menor + RUIDO
+
+
+@settings(max_examples=1000)
+@given(hf=HF, sigma=st.tuples(SIGMA, SIGMA).map(sorted), horas=st.tuples(HORAS, HORAS).map(sorted))
+def test_con_mas_volatilidad_o_mas_horas_nunca_hay_menos_riesgo(
+    hf: float, sigma: list[float], horas: list[float]
+) -> None:
+    poca, mucha = p_liq(hf, sigma, horas[0])
+    assert mucha >= poca - RUIDO
+    pronto, tarde = p_liq(hf, sigma[0], horas)
+    assert tarde >= pronto - RUIDO
+
+
+@settings(max_examples=1000)
+@given(hf=HF, sigma=SIGMA, horas=HORAS)
+def test_el_doble_de_volatilidad_es_como_cuatro_veces_mas_tiempo(
+    hf: float, sigma: float, horas: float
+) -> None:
+    """Solo importa sigma·√tiempo: lo que se demuestra en papel, con números."""
+    assert p_liq(hf, 2 * sigma, horas / 4) == pytest.approx(
+        float(p_liq(hf, sigma, horas)), abs=RUIDO
+    )
