@@ -359,7 +359,7 @@ def emode(con: Conexion, categoria: int, umbral: int, retirada: bool = False) ->
     con.execute(
         "INSERT INTO aave.emodes (category, block, ts, label, ltv, liquidation_threshold,"
         " liquidation_bonus, isolated, collateral, borrowable, ltvzero, retired)"
-        " VALUES (%s, 0, now(), 'PRU', 0, %s, 0, false, %s, '{}', '{}', %s)",
+        " VALUES (%s, 0, now(), 'PRU', 0, %s, 10100, false, %s, '{}', '{}', %s)",
         (categoria, umbral, ["0x" + ACTIVO.hex()], retirada),
     )
 
@@ -372,7 +372,7 @@ def test_reglas_y_umbral_con_emode(con: Conexion) -> None:
     assert reglas is not None
     assert reglas.decimales == {ACTIVO: 18}
     assert reglas.umbral(ACTIVO, 0) == 0
-    assert reglas.umbral(ACTIVO, 1) == 9_000  # es garantía de la categoría 1
+    assert reglas.umbral_y_premio(ACTIVO, 1) == (9_000, 10_100)  # es garantía de la categoría 1
     assert reglas.umbral(ACTIVO, 2) == 0  # retirada
     assert reglas.umbral(ACTIVO, 7) == 0  # no existe
 
@@ -383,25 +383,26 @@ def test_sin_reglas_tan_antiguas(con: Conexion) -> None:
         "INSERT INTO aave.reserves (asset, block, ts, reserve_id, symbol, a_token, debt_token,"
         " decimals, ltv, liquidation_threshold, liquidation_bonus, liquidation_protocol_fee,"
         " reserve_factor, borrow_cap, supply_cap, active, frozen, paused, borrowing_enabled,"
-        " flashloan_enabled) VALUES (%s, 100, now(), 0, 'PRU', '0x', '0x', 6, 0, 8000, 0, 0, 0,"
+        " flashloan_enabled) VALUES (%s, 100, now(), 0, 'PRU', '0x', '0x', 6, 0, 8000, 10500, 0, 0,"
         " 0, 0, true, false, false, true, true)",
         ("0x" + ACTIVO.hex(),),
     )
     assert P.reglas(con, 99) is None
     reglas = P.reglas(con, 100)
     assert reglas is not None
-    assert reglas.umbral(ACTIVO, 0) == 8_000
+    assert reglas.umbral_y_premio(ACTIVO, 0) == (8_000, 10_500)
 
 
 def test_reglas_leidas_del_contrato() -> None:
     reserva = Reserva(
-        "0x" + ACTIVO.hex(), 0, "PRU", "0x", "0x", 6, 0, 8_000, 0, 0, 0, 0, 0,
+        "0x" + ACTIVO.hex(), 0, "PRU", "0x", "0x", 6, 0, 8_000, 10_500, 0, 0, 0, 0,
         True, False, False, True, True,
     )  # fmt: skip
-    categoria = EMode(1, "PRU", 0, 9_000, 0, False, ("0x" + ACTIVO.hex(),), (), ())
+    categoria = EMode(1, "PRU", 0, 9_000, 10_100, False, ("0x" + ACTIVO.hex(),), (), ())
     reglas = P.reglas_de([reserva], [categoria])
     assert reglas.decimales == {ACTIVO: 6}
-    assert (reglas.umbral(ACTIVO, 0), reglas.umbral(ACTIVO, 1)) == (8_000, 9_000)
+    assert reglas.umbral_y_premio(ACTIVO, 0) == (8_000, 10_500)
+    assert reglas.umbral_y_premio(ACTIVO, 1) == (9_000, 10_100)
 
 
 # ------------------------------------------------------------------------------------ el contrato

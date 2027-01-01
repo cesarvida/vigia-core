@@ -82,17 +82,26 @@ class Fichas:
 
 @dataclass(frozen=True)
 class Reglas:
-    """Lo que hace falta para el factor de salud, según la última lectura de las reglas de Aave."""
+    """Lo que hace falta para el HF y el estrés, según la última lectura de las reglas de Aave.
 
-    umbrales: dict[bytes, int]  # activo → umbral de liquidación, en puntos básicos
+    Umbral de liquidación y premio del liquidador, en puntos básicos (el premio, con el 100 %).
+    """
+
+    liquidacion: dict[bytes, tuple[int, int]]  # activo → (umbral, premio)
     decimales: dict[bytes, int]
-    emodes: dict[int, tuple[int, frozenset[bytes]]]  # categoría → (umbral, activos de garantía)
+    emodes: dict[int, tuple[int, int, frozenset[bytes]]]
+    """Categoría → (umbral, premio, activos de garantía)."""
+
+    def umbral_y_premio(self, activo: bytes, emode: int) -> tuple[int, int]:
+        """Los de la categoría e-Mode si el activo es garantía en ella; si no, los del activo."""
+        if emode in self.emodes:
+            umbral, premio, garantias = self.emodes[emode]
+            if activo in garantias:
+                return umbral, premio
+        return self.liquidacion[activo]
 
     def umbral(self, activo: bytes, emode: int) -> int:
-        """El de la categoría e-Mode si el activo es garantía en ella; si no, el del activo."""
-        if emode in self.emodes and activo in self.emodes[emode][1]:
-            return self.emodes[emode][0]
-        return self.umbrales[activo]
+        return self.umbral_y_premio(activo, emode)[0]
 
 
 def _a_bytes(direccion: str) -> bytes:
@@ -100,39 +109,47 @@ def _a_bytes(direccion: str) -> bytes:
 
 
 def reglas(con: Conexion, bloque: int) -> Reglas | None:
-    """Umbrales, decimales y categorías e-Mode vigentes en ``bloque`` (sin los retirados).
+    """Umbrales, premios, decimales y categorías e-Mode vigentes en ``bloque`` (sin los retirados).
 
     None si las reglas guardadas empiezan después: su historia completa aún no se guarda.
     """
     params = {"red": BASE, "bloque": bloque}
     activos = con.execute(
-        "SELECT * FROM (SELECT DISTINCT ON (asset) asset, liquidation_threshold, decimals,"
-        " retired FROM aave.reserves WHERE chain_id = %(red)s AND block <= %(bloque)s"
+        "SELECT * FROM (SELECT DISTINCT ON (asset) asset, liquidation_threshold,"
+        " liquidation_bonus, decimals, retired FROM aave.reserves"
+        " WHERE chain_id = %(red)s AND block <= %(bloque)s"
         " ORDER BY asset, block DESC) AS r WHERE NOT retired",
         params,
     ).fetchall()
     categorias = con.execute(
-        "SELECT * FROM (SELECT DISTINCT ON (category) category, liquidation_threshold, collateral,"
-        " retired FROM aave.emodes WHERE chain_id = %(red)s AND block <= %(bloque)s"
+        "SELECT * FROM (SELECT DISTINCT ON (category) category, liquidation_threshold,"
+        " liquidation_bonus, collateral, retired FROM aave.emodes"
+        " WHERE chain_id = %(red)s AND block <= %(bloque)s"
         " ORDER BY category, block DESC) AS e WHERE NOT retired",
         params,
     ).fetchall()
     if not activos:
         return None
     return Reglas(
-        umbrales={_a_bytes(a): u for a, u, _, _ in activos},
-        decimales={_a_bytes(a): d for a, _, d, _ in activos},
-        emodes={c: (u, frozenset(map(_a_bytes, g))) for c, u, g, _ in categorias},
+        liquidacion={_a_bytes(a): (u, p) for a, u, p, _, _ in activos},
+        decimales={_a_bytes(a): d for a, _, _, d, _ in activos},
+        emodes={c: (u, p, frozenset(map(_a_bytes, g))) for c, u, p, g, _ in categorias},
     )
 
 
 def reglas_de(reservas: Sequence[Reserva], emodes: Sequence[EMode]) -> Reglas:
     """Las mismas reglas, a partir de lo leído del contrato (``vigia.indexer.aave_reservas``)."""
     return Reglas(
-        umbrales={_a_bytes(r.asset): r.liquidation_threshold for r in reservas},
+        liquidacion={
+            _a_bytes(r.asset): (r.liquidation_threshold, r.liquidation_bonus) for r in reservas
+        },
         decimales={_a_bytes(r.asset): r.decimals for r in reservas},
         emodes={
-            e.category: (e.liquidation_threshold, frozenset(map(_a_bytes, e.collateral)))
+            e.category: (
+                e.liquidation_threshold,
+                e.liquidation_bonus,
+                frozenset(map(_a_bytes, e.collateral)),
+            )
             for e in emodes
         },
     )

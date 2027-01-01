@@ -125,17 +125,20 @@ def saldos_aave(
     ``indices``: activo → (de liquidez, de deuda), con los intereses hasta ``bloque``
     (``aave_posiciones.leer_indices``). ``precios``: los del oráculo de Aave.
     """
-    return [
-        salud.SaldoAave(
+    saldos = []
+    for q in posiciones:
+        umbral, premio = reglas.umbral_y_premio(q.activo, q.emode)
+        saldo = salud.SaldoAave(
             depositado=aave_posiciones.a_importe(q.depositado, indices[q.activo][0], bloque, False),
             deuda=aave_posiciones.a_importe(q.deuda, indices[q.activo][1], bloque, True),
             garantia=q.garantia,
             precio=precios[q.activo],
             decimales=reglas.decimales[q.activo],
-            umbral=reglas.umbral(q.activo, q.emode),
+            umbral=umbral,
+            premio=premio,
         )
-        for q in posiciones
-    ]
+        saldos.append(saldo)
+    return saldos
 
 
 def aave(saldos: Sequence[salud.SaldoAave]) -> Cifras:

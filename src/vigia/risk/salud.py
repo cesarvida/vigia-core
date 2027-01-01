@@ -48,6 +48,21 @@ class SaldoAave:
     precio: int  # del oráculo de Aave: dólares con 8 decimales por unidad entera del activo
     decimales: int
     umbral: int  # de liquidación, en puntos básicos, ya con el del e-Mode si le toca
+    premio: int = 0  # del liquidador, igual que el umbral: 10500 = 5 %. 0 si no se ha leído
+
+    @property
+    def valor_garantia(self) -> int:
+        """En dólares con 8 decimales, hacia abajo. 0 si no cuenta como garantía."""
+        if not (self.garantia and self.umbral):
+            return 0
+        unidad: int = 10**self.decimales
+        return self.depositado * self.precio // unidad
+
+    @property
+    def valor_deuda(self) -> int:
+        """En dólares con 8 decimales, hacia arriba."""
+        unidad: int = 10**self.decimales
+        return -(-self.deuda * self.precio // unidad)
 
 
 def aave(saldos: Iterable[SaldoAave]) -> int:
@@ -57,11 +72,8 @@ def aave(saldos: Iterable[SaldoAave]) -> int:
     """
     garantia = deuda = 0
     for s in saldos:
-        unidad = 10**s.decimales
-        if s.garantia and s.depositado:
-            garantia += s.depositado * s.precio // unidad * s.umbral
-        if s.deuda:
-            deuda += -(-s.deuda * s.precio // unidad)
+        garantia += s.valor_garantia * s.umbral
+        deuda += s.valor_deuda
     if deuda == 0:
         return SIN_DEUDA
     return (garantia * WAD + deuda // 2) // deuda // PUNTOS_BASICOS  # wadDiv: a la mitad

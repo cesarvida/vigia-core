@@ -120,12 +120,12 @@ DUENO = bytes.fromhex("aa" * 20)
 def test_saldos_aave_redondea_como_el_contrato_y_usa_el_emode() -> None:
     """3 escalados a 1,5 (depositado) son 4,5 → 4; a 2,5 (deuda) son 7,5 → 8.
 
-    El segundo activo, fuera del e-Mode, toma su propio índice, precio, decimales y umbral.
+    El segundo activo, fuera del e-Mode, toma su propio índice, precio, decimales, umbral y premio.
     """
     reglas = Reglas(
-        umbrales={WETH: 8_000, OTRO: 7_800},
+        liquidacion={WETH: (8_000, 10_500), OTRO: (7_800, 10_600)},
         decimales={WETH: 18, OTRO: 6},
-        emodes={1: (9_300, frozenset({WETH}))},
+        emodes={1: (9_300, 10_200, frozenset({WETH}))},
     )
     posiciones = [
         Posicion(WETH, DUENO, depositado=3, deuda=3, garantia=False, emode=1),
@@ -134,8 +134,8 @@ def test_saldos_aave_redondea_como_el_contrato_y_usa_el_emode() -> None:
     indices = {WETH: (3 * RAY // 2, 5 * RAY // 2), OTRO: (2 * RAY, 3 * RAY)}
     precios = {WETH: 2_000 * 10**8, OTRO: 10**8}
     assert fotos.saldos_aave(posiciones, indices, precios, reglas, V3_5) == [
-        SaldoAave(4, 8, False, 2_000 * 10**8, 18, 9_300),
-        SaldoAave(20, 0, True, 10**8, 6, 7_800),
+        SaldoAave(4, 8, False, 2_000 * 10**8, 18, 9_300, 10_200),
+        SaldoAave(20, 0, True, 10**8, 6, 7_800, 10_600),
     ]
     # Antes de la v3.5 los dos lados se redondeaban al más cercano
     [antes, _] = fotos.saldos_aave(posiciones, indices, precios, reglas, V3_5 - 1)
