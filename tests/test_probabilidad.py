@@ -142,3 +142,23 @@ def test_el_doble_de_volatilidad_es_como_cuatro_veces_mas_tiempo(
     assert p_liq(hf, 2 * sigma, horas / 4) == pytest.approx(
         float(p_liq(hf, sigma, horas)), abs=RUIDO
     )
+
+
+@settings(max_examples=1000)
+@given(hf=st.floats(1.01, 1.3), sigma=SIGMA, horas=HORAS)
+def test_es_la_suma_de_tocar_la_barrera_en_cada_instante(
+    hf: float, sigma: float, horas: float
+) -> None:
+    """La misma probabilidad por otro camino, para cualquier número y no solo los de la tabla.
+
+    Se suma, instante a instante, la probabilidad de tocar la barrera por primera vez justo
+    entonces. Las otras propiedades dicen cómo cambia el riesgo; esta, cuánto vale.
+    """
+    dias = np.geomspace(1e-6, 1, 5000) * horas / 24
+    barrera, deriva = -np.log(hf), -(sigma**2) / 2
+    densidad = (
+        -barrera
+        / (sigma * np.sqrt(2 * np.pi * dias**3))
+        * np.exp(-((barrera - deriva * dias) ** 2) / (2 * sigma**2 * dias))
+    )
+    assert p_liq(hf, sigma, horas) == pytest.approx(np.trapezoid(densidad, dias), abs=1e-5)
