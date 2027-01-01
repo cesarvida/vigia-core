@@ -1,0 +1,104 @@
+"""La probabilidad de tocar HF = 1, contra la tabla del plan (sección 9.3)."""
+
+import time
+
+import numpy as np
+import pytest
+
+from vigia.risk import salud
+from vigia.risk.probabilidad import p_liq
+
+INF = float("inf")
+NAN = float("nan")
+
+SIGMAS = (0.02, 0.04, 0.06)
+TABLA = {  # HF: % a 24 h y % a 72 h, con cada sigma
+    1.02: ((32.5, 62.7, 74.9), (57.3, 78.3, 85.7)),
+    1.05: ((1.5, 22.8, 42.6), (16.3, 49.3, 65.4)),
+    1.10: ((0.0, 1.8, 11.8), (0.6, 17.7, 37.6)),
+    1.15: ((0.0, 0.1, 2.1), (0.0, 4.7, 19.1)),
+    1.20: ((0.0, 0.0, 0.3), (0.0, 0.9, 8.7)),
+    1.30: ((0.0, 0.0, 0.0), (0.0, 0.0, 1.3)),
+}
+
+
+@pytest.mark.parametrize(("sigma_d", "esperada"), [(0.06, 0.426), (0.02, 0.015)])
+def test_el_mismo_hf_con_mas_volatilidad_tiene_mucho_mas_riesgo(
+    sigma_d: float, esperada: float
+) -> None:
+    assert p_liq(1.05, sigma_d, 24) == pytest.approx(esperada, abs=0.0005)
+
+
+def test_da_las_36_celdas_de_la_tabla_del_plan() -> None:
+    """De una sola llamada: un eje para el HF, otro para las horas y otro para la volatilidad."""
+    hf = np.array(list(TABLA)).reshape(-1, 1, 1)
+    horas = np.array([24, 72]).reshape(-1, 1)
+    calculada = p_liq(hf, np.array(SIGMAS), horas)
+    assert calculada.shape == (6, 2, 3)
+    # La tabla va redondeada a un decimal: como mucho, media décima de diferencia
+    np.testing.assert_allclose(100 * calculada, np.array(list(TABLA.values())), rtol=0, atol=0.0501)
+
+
+def test_las_horas_que_no_son_dias_enteros_tambien_cuentan() -> None:
+    """Redondear a días daría un 0 % a 12 horas, un riesgo que nadie avisaría."""
+    assert p_liq(1.05, 0.06, 12) == pytest.approx(0.25629, abs=1e-5)
+
+
+def test_una_columna_da_lo_mismo_que_fila_a_fila() -> None:
+    hf, sigma = np.array([1.02, 1.1, 1.5]), np.array([0.06, 0.03, 0.08])
+    una_a_una = [float(p_liq(h, s, 72)) for h, s in zip(hf, sigma, strict=True)]
+    np.testing.assert_allclose(p_liq(hf, sigma, 72), una_a_una, rtol=1e-12)
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize(
+    ("hf", "sigma_d", "horas", "esperada"),
+    [
+        (0.9, 0.06, 24, 1),  # ya es liquidable: la fórmula daría 1,82
+        (0.0, 0.06, 24, 1),  # deuda sin garantía
+        (1.0, 0.06, 24, 1),
+        (1.0, 0.0, 24, 1),  # en la barrera, aunque nada se mueva
+        (0.9, NAN, 24, 1),  # lo es sea cual sea la volatilidad
+        (1.05, 0.0, 24, 0),  # si el precio no se mueve, no llega
+        (1.0005, 0.0, 24, 0),  # por poco que falte
+        (1.05, 0.06, 0, 0),
+        (1.05, -0.0, 24, 0),  # un cero con signo sigue siendo cero
+        (1.05, 0.06, -0.0, 0),
+        (1.05, 1e-320, 24, 0),  # tan poca volatilidad que la división se desborda
+        (INF, 0.06, 24, 0),  # sin deuda no hay liquidación
+        (INF, 0.0, 24, 0),
+        (salud.SIN_DEUDA / salud.WAD, 0.06, 24, 0),  # así sale de ``salud``
+    ],
+)
+def test_los_casos_limite_dan_0_o_1_sin_avisos(
+    hf: float, sigma_d: float, horas: float, esperada: float
+) -> None:
+    assert p_liq(hf, sigma_d, horas) == esperada
+
+
+@pytest.mark.filterwarnings("error")
+def test_los_casos_limite_no_estropean_las_demas_filas() -> None:
+    p = p_liq(np.array([0.9, 1.05, INF, 1.05]), np.array([0.06, 0.06, 0.06, 0.0]), 24)
+    np.testing.assert_allclose(p, [1, 0.426, 0, 0], atol=0.0005)
+
+
+@pytest.mark.filterwarnings("error")
+def test_si_falta_un_dato_no_se_inventa_la_probabilidad() -> None:
+    """Un 0 diría «sin riesgo» de una posición de la que no se sabe nada."""
+    assert np.isnan(p_liq(np.array([NAN, 1.05]), np.array([0.06, NAN]), 24)).all()
+    assert np.isnan(p_liq(1.05, -0.06, 24))  # una volatilidad negativa es un error de quien llama
+
+
+def test_el_redondeo_no_la_deja_por_encima_de_1() -> None:
+    """Pegada a la barrera, la suma de los dos términos da 1,0000000000000002."""
+    assert p_liq(1.0000000000000002, 1.756997490148558, 24) == 1
+
+
+@pytest.mark.filterwarnings("error")
+def test_un_millon_de_posiciones_en_menos_de_un_segundo() -> None:
+    azar = np.random.default_rng(1)
+    hf, sigma = azar.uniform(0.9, 3, 1_000_000), azar.uniform(0, 0.2, 1_000_000)
+    inicio = time.perf_counter()
+    p = p_liq(hf, sigma, 24)
+    assert time.perf_counter() - inicio < 1
+    assert p.shape == hf.shape and ((p >= 0) & (p <= 1)).all()

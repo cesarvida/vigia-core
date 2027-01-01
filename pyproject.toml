@@ -16,6 +16,7 @@ dependencies = [
     "polars>=2.2.0",
     "psycopg[binary]>=3.3.9",
     "pyarrow>=26.0.1",
+    "scipy>=1.18.1",
 ]
 
 [build-system]
@@ -38,8 +39,8 @@ strict = true
 files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-# hypersync y pyarrow no publican sus tipos (ni py.typed ni stubs): se tratan como Any.
-module = ["hypersync", "hypersync.*", "pyarrow", "pyarrow.*"]
+# No traen sus tipos (py.typed): se tratan como Any.
+module = ["hypersync", "hypersync.*", "pyarrow", "pyarrow.*", "scipy", "scipy.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
