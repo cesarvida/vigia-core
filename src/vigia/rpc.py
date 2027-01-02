@@ -20,6 +20,11 @@ HTTP_PASAJEROS = {408, 429}  # además de todos los 5xx
 LIMITE_PETICIONES = {429, -32005, -32007, -32011}
 """Códigos JSON-RPC: el de Alchemy, el del estándar y los dos de mainnet.base.org."""
 
+ABRIR = 3.0
+"""Segundos para abrir una conexión, que suele tardar 0,1. Un nodo tiene varias direcciones y alguna
+no contesta: sin este tope, Windows insiste 21 segundos antes de probar la siguiente. Pasaba en una
+de cada 18 conexiones (medido el 2-ene-2027)."""
+
 Llamada = tuple[str, list[Any]]
 """(método, parámetros), por ejemplo ("eth_getBlockByNumber", ["0x10", False])."""
 
@@ -78,9 +83,12 @@ def cliente_rpc(
     ``espera`` y ``transport`` solo se cambian en los tests, para no dormir ni usar la red.
     """
     urls = [nodos] if isinstance(nodos, str) else list(nodos)
+    # Uno para todas las llamadas: las seguidas aprovechan la conexión ya abierta. Lo pueden usar
+    # varios hilos, y si pasa 5 segundos sin usarse, httpx abre otra
+    plazos = httpx.Timeout(timeout, connect=min(timeout, ABRIR))
+    cliente = httpx.Client(timeout=plazos, transport=transport)
 
     def preguntar(
-        cliente: httpx.Client,
         url: str,
         ids: Sequence[int],
         llamadas: Sequence[Llamada],
@@ -115,20 +123,19 @@ def cliente_rpc(
 
     def llamar(llamadas: Sequence[Llamada]) -> list[Respuesta]:
         respuestas: dict[int, Respuesta] = {}
-        with httpx.Client(timeout=timeout, transport=transport) as cliente:
-            for inicio in range(0, len(llamadas), lote):
-                ids = range(inicio, min(inicio + lote, len(llamadas)))
-                fallos = []
-                for url in urls:
-                    fallo = preguntar(cliente, url, ids, llamadas, respuestas)
-                    if not fallo:
-                        if recordar:
-                            urls.remove(url)
-                            urls.insert(0, url)
-                        break
-                    fallos.append(fallo)
-                else:
-                    raise RuntimeError(f"Ningún nodo respondió a la llamada: {'; '.join(fallos)}")
+        for inicio in range(0, len(llamadas), lote):
+            ids = range(inicio, min(inicio + lote, len(llamadas)))
+            fallos = []
+            for url in urls:
+                fallo = preguntar(url, ids, llamadas, respuestas)
+                if not fallo:
+                    if recordar:
+                        urls.remove(url)
+                        urls.insert(0, url)
+                    break
+                fallos.append(fallo)
+            else:
+                raise RuntimeError(f"Ningún nodo respondió a la llamada: {'; '.join(fallos)}")
         return [respuestas[i] for i in range(len(llamadas))]
 
     return llamar

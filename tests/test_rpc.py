@@ -1,5 +1,7 @@
 import json
+import threading
 from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import httpx
@@ -148,3 +150,50 @@ def test_recordando_empieza_por_el_nodo_que_contesta(recordar: bool, despues: li
     preguntados.clear()
     llamar([("eco", ["d"])])
     assert preguntados == ["principal"]
+
+
+@pytest.mark.parametrize(("timeout", "abrir"), [(30.0, 3.0), (2.0, 2.0)])
+def test_abrir_la_conexion_tiene_un_plazo_mas_corto(timeout: float, abrir: float) -> None:
+    """Una dirección que no contesta no puede gastar todo el plazo de la respuesta."""
+    plazos = []
+
+    def responder(peticion: httpx.Request) -> httpx.Response:
+        plazos.append(peticion.extensions["timeout"])
+        return eco(peticion)
+
+    llamar, _ = cliente(responder, timeout=timeout)
+    llamar([("eco", ["a"])])
+    assert [(p["connect"], p["read"]) for p in plazos] == [(abrir, timeout)]
+
+
+def test_las_llamadas_seguidas_aprovechan_la_conexion() -> None:
+    """Abrir una cuesta tiempo y a veces se atasca: con un servidor de verdad, solo se abre una."""
+    abiertas = []
+
+    class Nodo(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self) -> None:
+            abiertas.append(1)
+            super().setup()
+
+        def do_POST(self) -> None:
+            pedido = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            cuerpo = json.dumps([{"id": p["id"], "result": "0x1"} for p in pedido]).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Nodo) as servidor:
+        servidor.daemon_threads = True
+        servidor.block_on_close = False
+        threading.Thread(target=servidor.serve_forever, daemon=True).start()
+        llamar = rpc.cliente_rpc(f"http://127.0.0.1:{servidor.server_port}")
+        for _ in range(3):
+            assert llamar([("eth_chainId", [])])[0]["result"] == "0x1"
+        servidor.shutdown()
+    assert len(abiertas) == 1
