@@ -23,7 +23,7 @@ from functools import cached_property
 
 from vigia.bd import Conexion
 from vigia.config import BASE
-from vigia.indexer import bloques, fotografiar
+from vigia.indexer import bloques, fotografiar, morpho_posiciones
 from vigia.indexer.fotografiar import CuentasAave, DatosAave, DatosMorpho, PosicionesMorpho
 from vigia.precios import ClienteDefiLlama
 from vigia.risk import estres, fotos
@@ -65,6 +65,7 @@ class Mercado:
     lltv: int  # en WAD
     decimales: int  # del token prestado
     usd: float  # lo que vale una unidad entera del token prestado
+    oraculo: str  # su contrato
 
     def estres(self, cambios: Cambios, real: Cambios | None = None) -> Resultado:
         visto = self._a_precios(cambios)
@@ -73,6 +74,25 @@ class Mercado:
     def uniforme(self, cambio: int) -> Resultado:
         """La garantía cambia frente a lo prestado: el HF se multiplica por lo mismo."""
         return self.estres({self.garantia: cambio})
+
+    def a_vender(self, cambio: int) -> float:
+        """Dólares de garantía que habría que vender tras una caída uniforme, como mucho.
+
+        Es toda la de las posiciones que se podrían liquidar, aunque a alguna le sobre.
+        """
+        precio = estres.precio_tras(self.precio, cambio)
+        valor = estres.garantia_en_riesgo(self.posiciones, precio, self.lltv)
+        return valor * self.usd / 10.0**self.decimales
+
+    def incobrable_vendiendo(self, cambio: int, parte: float) -> float:
+        """Lo incobrable tras una caída uniforme si al vender se cobra solo ``parte`` del precio.
+
+        Cobrar más que el oráculo (``parte`` > 1) lo gana quien liquida, no los prestamistas.
+        """
+        precio = estres.precio_tras(self.precio, cambio)
+        venta = int(precio * min(1.0, parte))
+        sin_pagar = estres.deuda_incobrable(self.posiciones, precio, self.lltv, venta)
+        return sin_pagar * self.usd / 10.0**self.decimales
 
     @cached_property
     def hoy(self) -> Resultado:
@@ -229,6 +249,7 @@ def mercados(
         precio, decimales = d.precios[x], m.decimales[x][1]
         usd = d.usd.get(m.prestado[x])
         garantia, prestado = _garantia(m.params[x][1]), _a_bytes(m.prestado[x])
+        oraculo, _ = morpho_posiciones.oraculo_y_lltv(m.params[x][1])
         nombre = "/".join(simbolos.get(t) or f"0x{t.hex()[:6]}" for t in (garantia, prestado))
         if precio is None or decimales is None or usd is None:
             if precio is None:
@@ -242,7 +263,18 @@ def mercados(
             fuera.append(Fuera(nombre, motivo, len(posiciones), unidades, en_usd))
             continue
         lista.append(
-            Mercado(x, nombre, garantia, prestado, posiciones, precio, d.lltv[x], decimales, usd)
+            Mercado(
+                x,
+                nombre,
+                garantia,
+                prestado,
+                posiciones,
+                precio,
+                d.lltv[x],
+                decimales,
+                usd,
+                oraculo,
+            )
         )
     return sorted(lista, key=lambda y: y.deuda, reverse=True), fuera
 

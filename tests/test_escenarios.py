@@ -21,7 +21,7 @@ def mercado(garantia: bytes, prestado: bytes, lltv: int, deuda: int) -> Mercado:
     """1.000.000 de garantía que vale lo mismo que lo prestado, sin decimales y a 1 $."""
     return Mercado(
         b"", "", garantia, prestado, [(1_000_000, deuda)], ESCALA_ORACULO_MORPHO,
-        lltv * WAD // 1_000, 0, 1.0,
+        lltv * WAD // 1_000, 0, 1.0, "",
     )  # fmt: skip
 
 

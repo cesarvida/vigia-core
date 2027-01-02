@@ -318,9 +318,11 @@ def leer_posiciones(
 
 
 def leer_precios(
-    llamar: LlamarLote, oraculos: Mapping[bytes, str], bloque: int
+    llamar: LlamarLote, oraculos: Mapping[bytes, str], bloque: int | None
 ) -> dict[bytes, int | None]:
-    """Mercado → ``price()`` de su oráculo en ``bloque`` (ver ``vigia.risk.salud.morpho``).
+    """Mercado → ``price()`` de su oráculo en ``bloque``, o en el último si es None.
+
+    Es el precio de ``vigia.risk.salud.morpho``.
 
     None si el oráculo falla. Pasa: entonces nadie puede pedir prestado ni liquidar en ese mercado.
     """

@@ -13,6 +13,7 @@ from vigia.bd import Conexion
 from vigia.indexer import aave_posiciones as AP
 from vigia.indexer import fotografiar
 from vigia.indexer import morpho_posiciones as MP
+from vigia.liquidez import Liquidez
 
 USDC, WETH, RARO = (bytes.fromhex(x[2:]) for x in (tf.USDC, tf.WETH, tf.RARO))
 
@@ -24,7 +25,9 @@ def leer(con: Conexion) -> cartera.Cartera:
 def mercado(*posiciones: tuple[int, int]) -> cartera.Mercado:
     """WETH/USDC al 86 %, con el WETH a 2.000 USDC y el USDC a 0,5 $."""
     nombre, precio = "WETH/USDC", tf.PRECIO_WETH
-    return cartera.Mercado(tf.M_OK, nombre, WETH, USDC, posiciones, precio, tf.LLTV, 6, 0.5)
+    return cartera.Mercado(
+        tf.M_OK, nombre, WETH, USDC, posiciones, precio, tf.LLTV, 6, 0.5, tf.ORACULO
+    )
 
 
 # ------------------------------------------------------------------------------ un mercado, sin BD
@@ -99,7 +102,10 @@ def de_prueba() -> tuple[fotografiar.PosicionesMorpho, fotografiar.DatosMorpho]:
     partes = {ids[0]: 100, ids[1]: 300, ids[2]: 100, ids[3]: 100}
     posiciones = [MP.Posicion(x, tf.ANA, n * 10**6, 10**18) for x, n in partes.items()]
     posiciones.append(MP.Posicion(ids[2], tf.LUIS, 1, 0))
-    params = {x: (b"", "".join((palabra(p), palabra(tf.WETH)))) for x, p in prestado.items()}
+    params = {
+        x: (b"", "".join(palabra(y) for y in (p, tf.WETH, tf.ORACULO, 0, tf.LLTV)))
+        for x, p in prestado.items()
+    }
     deuda = MP.DeudaMercado(10**12, 10**12)
     return (
         fotografiar.PosicionesMorpho(
@@ -118,6 +124,7 @@ def de_prueba() -> tuple[fotografiar.PosicionesMorpho, fotografiar.DatosMorpho]:
 def test_de_mas_a_menos_deuda_y_contando_lo_que_falta() -> None:
     m, d = de_prueba()
     lista, fuera = cartera.mercados(m, d, {USDC: "USDC"})
+    assert {x.oraculo for x in lista} == {tf.ORACULO}
     assert [x.id[0] for x in lista] == [2, 1]
     assert [x.deuda for x in lista] == pytest.approx([300, 100], rel=1e-4)
     roto, sin_dolares = fuera
@@ -156,6 +163,7 @@ def test_lee_la_cartera_entera(con: Conexion) -> None:
     assert {m.id for m in c.mercados} == {tf.M_OK, tf.M_RARO}
     bueno = next(m for m in c.mercados if m.id == tf.M_OK)
     assert (bueno.nombre, bueno.garantia, bueno.prestado) == ("WETH/0x833589", WETH, USDC)
+    assert bueno.oraculo == tf.ORACULO
     assert (bueno.precio, bueno.lltv) == (tf.PRECIO_WETH, tf.LLTV)
     assert list(bueno.posiciones) == [(10**18, 1_000 * 10**6)]
     assert bueno.deuda == pytest.approx(999.0)
@@ -423,6 +431,59 @@ def test_el_programa_ordena_por_lo_que_se_pierde(capsys: pytest.CaptureFixture[s
     peores = lo_que_ensena(capsys, [weth, otro], []).split("Dónde se pierde")[1]
     assert "Caída uniforme      USDe/USDC 0.179; WETH/USDC 0.029\n" in peores
     assert "Todas las volátiles WETH/USDC 0.029\n" in peores
+
+
+def test_el_programa_ensena_la_liquidez(capsys: pytest.CaptureFixture[str]) -> None:
+    """1.000 WETH y 1,4 millones de USDC a 0,5 $, en dos mercados del mismo par.
+
+    Con un -20 %, cada uno tiene que vender 800.000 $ de WETH. Si solo hay 400.000, cobran una
+    cuarta parte cada uno: 200.000 · 0,958, y les faltan 508.400 $.
+    """
+    weth = mercado((10**21, 1_400_000 * 10**6))
+    mercados = [
+        weth,
+        replace(weth, id=tf.M_RARO),
+        replace(weth, garantia=RARO, nombre="RARO/USDC"),
+        replace(weth, prestado=RARO, nombre="WETH/RARO"),
+        replace(weth, prestado=b"1" * 20, nombre="WETH/OTRO"),
+    ]
+    c = cartera.Cartera(mercados, SIN_AAVE, 1_000, 900, tf.T, [], 0)
+    estres.ensenar_liquidez(
+        c,
+        {
+            (WETH, USDC): Liquidez({300_000: 300_000.0, 1_000_000: 400_000.0}),
+            (RARO, USDC): Liquidez({10_000: 0.0}),
+            (WETH, RARO): None,
+            (WETH, b"1" * 20): Liquidez({1_000_000: 1_000_000.0}),
+        },
+    )
+    titulos, weth_, raro, sin, cabe = capsys.readouterr().out.splitlines()[-5:]
+    assert titulos.split()[0] == "absorbe"
+    # Por tandas se cobra el 98 %: 800.000 · 0,98 · 0,958 = 751.072, y sobra para los 700.000
+    assert " ".join(weth_.split()) == (
+        "WETH/USDC 0.30 0.00 0.00 0.00 1.60 0.00 1.02 1.40 0.09 1.02"
+    )
+    assert " ".join(raro.split()) == "RARO/USDC 0.00 0.00 — 0.00 0.80 — 0.70 0.70 — 0.70"
+    assert sin == "WETH/RARO         sin cotización: no se sabe"
+    # Cabe en una tanda y sin perder nada: con un -30 %, 700.000 · 0,958, y faltan 29.400
+    assert " ".join(cabe.split()) == "WETH/OTRO 1.00 0.00 0.00 0.00 0.80 0.00 0.00 0.70 0.03 0.03"
+
+
+def test_dos_mercados_del_mismo_par_con_oraculos_distintos(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Los DEX pagan lo que dice el oráculo del primero; el del segundo dice el doble.
+
+    El segundo debe 2,8 millones de USDC a 0,5 $. Con un -20 %, su oráculo ve el WETH a 3.200, pero
+    1.000 WETH se venden a 1.600: se recuperan 1,6 · 0,958 = 1,5328 millones y faltan 633.600 $.
+    """
+    primero = mercado()
+    segundo = mercado((10**21, 2_800_000 * 10**6))
+    segundo = replace(segundo, id=tf.M_RARO, precio=2 * primero.precio)
+    c = cartera.Cartera([primero, segundo], SIN_AAVE, 1_000, 900, tf.T, [], 0)
+    estres.ensenar_liquidez(c, {(WETH, USDC): Liquidez({1_000_000: 1_000_000.0})})
+    fila = capsys.readouterr().out.splitlines()[-1]
+    assert " ".join(fila.split()) == "WETH/USDC 1.00 0.00 0.00 0.00 0.80 0.63 0.63 0.70 0.73 0.73"
 
 
 def test_el_programa_entero(con: Conexion, capsys: pytest.CaptureFixture[str]) -> None:

@@ -15,7 +15,8 @@ recupera, como mucho, ``garantía · precio / premio``; el resto lo pierden los 
   cuenta entera, en dólares con 8 decimales.
 
 Supone un salto instantáneo, sin liquidaciones por el camino: por ese lado, la cifra es prudente. No
-cuenta lo que bajaría el precio al vender la garantía: con poca liquidez se puede perder más.
+cuenta lo que bajaría el precio al vender la garantía: con poca liquidez se puede perder más. Para
+eso, en Morpho, está ``venta``: el precio al que se vende, si no es el del oráculo.
 
 Con enteros y los redondeos del contrato, como ``salud``: una posición justo en HF = 1 no es
 liquidable.
@@ -63,15 +64,17 @@ def es_liquidable(garantia: int, deuda: int, precio: int, lltv: int) -> bool:
     return salud.morpho(garantia, deuda, precio, lltv) < WAD
 
 
-def incobrable(garantia: int, deuda: int, precio: int, lltv: int) -> int:
+def incobrable(garantia: int, deuda: int, precio: int, lltv: int, venta: int | None = None) -> int:
     """Lo que queda sin pagar de una posición si el liquidador se lleva toda la garantía.
+
+    ``precio``, el del oráculo, decide si se puede liquidar. ``venta``, a cuánto se vende de verdad.
 
     Los dos redondeos hacia arriba son los de ``Morpho.liquidate``. El contrato hace la cuenta en
     participaciones, así que el importe que apunta puede diferir en alguna unidad mínima.
     """
     if not es_liquidable(garantia, deuda, precio, lltv):
         return 0
-    valor = -(-garantia * precio // ESCALA_ORACULO_MORPHO)
+    valor = -(-garantia * (precio if venta is None else venta) // ESCALA_ORACULO_MORPHO)
     pagado = -(-valor * WAD // lif_wad(lltv))
     return max(0, deuda - pagado)
 
@@ -87,9 +90,20 @@ def deuda_en_riesgo(posiciones: Iterable[Posicion], precio: int, lltv: int) -> i
     )
 
 
-def deuda_incobrable(posiciones: Iterable[Posicion], precio: int, lltv: int) -> int:
+def deuda_incobrable(
+    posiciones: Iterable[Posicion], precio: int, lltv: int, venta: int | None = None
+) -> int:
     """La deuda que perderían los prestamistas de ese mercado a ``precio``."""
-    return sum(incobrable(garantia, deuda, precio, lltv) for garantia, deuda in posiciones)
+    return sum(incobrable(garantia, deuda, precio, lltv, venta) for garantia, deuda in posiciones)
+
+
+def garantia_en_riesgo(posiciones: Iterable[Posicion], precio: int, lltv: int) -> int:
+    """Lo que vale, en unidades de lo prestado, toda la garantía de las posiciones liquidables."""
+    return sum(
+        garantia * precio // ESCALA_ORACULO_MORPHO
+        for garantia, deuda in posiciones
+        if es_liquidable(garantia, deuda, precio, lltv)
+    )
 
 
 # ----------------------------------------------------------------------------------- Aave V3

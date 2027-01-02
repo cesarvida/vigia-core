@@ -1,7 +1,8 @@
 """Prueba de estrés de la cartera real: los mercados de Morpho con más deuda, y Aave.
 
 Primero, con una caída uniforme de la garantía de cada mercado. Después, con los cinco escenarios de
-``vigia.escenarios``, cada uno al lado de la caída uniforme del mismo tamaño.
+``vigia.escenarios``, cada uno al lado de la caída uniforme del mismo tamaño. Por último, cuánto más
+se perdería por vender esa garantía en los DEX de Base (``vigia.liquidez``).
 
 Uso (desde la raíz de vigia-core). Solo lee; necesita la base de datos con la ingesta al día:
     uv run --env-file .env python scripts/estres.py [cuántos mercados, 20 por defecto]
@@ -10,12 +11,14 @@ Uso (desde la raíz de vigia-core). Solo lee; necesita la base de datos con la i
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
-from vigia import bd, cartera, config, escenarios, fuentes
+from vigia import bd, cartera, config, escenarios, fuentes, liquidez
 from vigia.cartera import Cartera, Mercado, Resultado
 from vigia.escenarios import Escenario
 from vigia.indexer.fotografiar import RETRASO_MAXIMO_FOTO
+from vigia.liquidez import ESCALA, IMPACTO, Liquidez, Par
 
 CAIDAS = (1_000, 2_000, 3_000)
 """En puntos básicos."""
@@ -155,14 +158,59 @@ def ensenar_peores(nombre: str, c: Cartera, casos: Mapping[bytes, Resultado]) ->
     print(f"  {nombre:<20}" + "; ".join(f"{m} {x / 1e6:,.3f}" for m, x in pierden if x))
 
 
+def ensenar_liquidez(c: Cartera, medida: Mapping[Par, Liquidez | None]) -> None:
+    """Una fila por par, con todos sus mercados: venden en los mismos sitios."""
+    print(f"""
+Liquidez: lo mismo, pero vendiendo la garantía en los DEX de Base (KyberSwap, ahora). En M$
+  absorbe: lo más que se vende de una vez perdiendo un {IMPACTO:.0%} o menos (se prueba hasta \
+{ESCALA[-1] / 1e6:,.0f} M$)
+  vender: la garantía de lo que está en riesgo si cae un 10, un 20 o un 30 %
+  tandas: lo incobrable si se vende poco a poco, perdiendo un {IMPACTO:.0%} cada vez
+  golpe: lo incobrable si se vende todo a la vez y solo ahí. Es un tope, no una previsión
+  —: ni {ESCALA[0]:,} $ se venden perdiendo un {IMPACTO:.0%} o menos""")
+    titulos = "".join(f"{f'-{x // 100} %: vender':>15}{'tandas':>9}{'golpe':>8}" for x in CAIDAS)
+    print(f"{'':<18}{'absorbe':>8}{titulos}")
+    for par, curva in medida.items():
+        suyos = [m for m in c.mercados if (m.garantia, m.prestado) == par]
+        nombre = f"{suyos[0].nombre[:17]:<18}"
+        # Se ha medido con el oráculo del primero, y los demás pueden decir otro precio
+        frente = {m.id: suyos[0].precio / m.precio for m in suyos}
+        if curva is None:
+            print(f"{nombre}sin cotización: no se sabe")
+            continue
+        celdas = ""
+        for x in CAIDAS:
+            venta = sum(m.a_vender(-x) * frente[m.id] for m in suyos)
+            golpe = curva.parte(venta)
+            # Si todo cabe en una tanda se vende a su precio; si no, al peor que se acepta
+            tandas = max(golpe, 1 - IMPACTO)
+            partes = (tandas if curva.profundidad else None, golpe)
+            celdas += f"{venta / 1e6:>15,.2f}"
+            for parte, ancho in zip(partes, (9, 8), strict=True):
+                if parte is None:
+                    celdas += f"{'—':>{ancho}}"
+                else:
+                    falta = sum(m.incobrable_vendiendo(-x, parte * frente[m.id]) for m in suyos)
+                    celdas += f"{falta / 1e6:>{ancho},.2f}"
+        print(f"{nombre}{curva.profundidad / 1e6:>8,.2f}{celdas}")
+
+
 def main() -> None:
     cuantos = int(sys.argv[1]) if sys.argv[1:] else 20
     inicio = time.monotonic()
     with bd.conectar(config.variable("DATABASE_URL")) as con:
         c = cartera.leer(con, fuentes.nodo())
     leida = time.monotonic() - inicio
-    ensenar(c, cuantos, time.time())
-    print(f"\nLeer, {leida:.1f} s; calcular, {time.monotonic() - inicio - leida:.1f} s")
+    # Preguntar tarda medio minuto por el límite de KyberSwap: mientras, se calcula lo demás
+    with ThreadPoolExecutor(1) as hilo:
+        medida = hilo.submit(liquidez.medir, c.mercados[:cuantos], fuentes.nodo())
+        ensenar(c, cuantos, time.time())
+        calculada = time.monotonic() - inicio
+        ensenar_liquidez(c, medida.result())
+    print(
+        f"\nLeer, {leida:.1f} s; calcular, {calculada - leida:.1f} s;"
+        f" total, {time.monotonic() - inicio:.1f} s"
+    )
 
 
 if __name__ == "__main__":
