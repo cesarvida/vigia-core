@@ -23,6 +23,10 @@ from vigia.liquidez import ESCALA, IMPACTO, Liquidez, Par
 CAIDAS = (1_000, 2_000, 3_000)
 """En puntos básicos."""
 
+LIMITE = 54
+"""Segundos desde el principio. Después no se pregunta más por la liquidez, para que el informe de
+20 mercados no pase del minuto aunque KyberSwap no conteste. Con más mercados, más tiempo."""
+
 SE_NOTA = 100_000
 """Dólares. Un escenario que no añade esto en riesgo ni en pérdidas no tiene fila: se cuenta."""
 
@@ -144,7 +148,10 @@ def ensenar_escenarios(c: Cartera) -> None:
     fila(f"  {pasado.nombre}", [probar(c, pasado)])
     raras = escenarios.sin_clasificar(garantias)
     respaldan = sum(m.deuda for m in c.mercados if m.garantia in raras)
-    print(f"{len(raras)} garantías sin clasificar caen como las volátiles: {respaldan:,.0f} $")
+    print(
+        f"{len(raras)} garantías sin clasificar caen como las volátiles: en Morpho respaldan"
+        f" {respaldan:,.0f} $"
+    )
 
     print(f"\nDónde se pierde más en Morpho, con un -{CAIDAS[-1] // 100} % salvo en el histórico")
     ensenar_peores("Caída uniforme", c, {m.id: m.uniforme(-CAIDAS[-1]) for m in c.mercados})
@@ -174,7 +181,7 @@ Liquidez: lo mismo, pero vendiendo la garantía en los DEX de Base (KyberSwap, a
         suyos = [m for m in c.mercados if (m.garantia, m.prestado) == par]
         nombre = f"{suyos[0].nombre[:17]:<18}"
         # Se ha medido con el oráculo del primero, y los demás pueden decir otro precio
-        frente = {m.id: suyos[0].precio / m.precio for m in suyos}
+        frente = {m.id: suyos[0].precio / m.precio if m.precio else 0.0 for m in suyos}
         if curva is None:
             print(f"{nombre}sin cotización: no se sabe")
             continue
@@ -203,7 +210,8 @@ def main() -> None:
     leida = time.monotonic() - inicio
     # Preguntar tarda medio minuto por el límite de KyberSwap: mientras, se calcula lo demás
     with ThreadPoolExecutor(1) as hilo:
-        medida = hilo.submit(liquidez.medir, c.mercados[:cuantos], fuentes.nodo())
+        kyber = liquidez.KyberSwap(hasta=inicio + LIMITE * max(1, cuantos / 20))
+        medida = hilo.submit(liquidez.medir, c.mercados[:cuantos], fuentes.nodo(), kyber)
         ensenar(c, cuantos, time.time())
         calculada = time.monotonic() - inicio
         ensenar_liquidez(c, medida.result())

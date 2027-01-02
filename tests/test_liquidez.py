@@ -1,5 +1,7 @@
 """La liquidez de los DEX, con KyberSwap y los oráculos de mentira."""
 
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -157,6 +159,42 @@ def test_si_esta_saturado_espera_y_vuelve_a_preguntar(monkeypatch: pytest.Monkey
 def test_si_no_se_entiende_la_respuesta_es_un_error(respuesta: httpx.Response) -> None:
     with pytest.raises(RuntimeError, match="KyberSwap"):
         kyber(lambda _: respuesta).vender(ETH, DOLAR, 1)
+
+
+def test_pasado_el_plazo_no_pregunta_mas() -> None:
+    """Lo que ya se sabe se conserva, y lo demás queda sin saber. BTC espera a que acabe ETH."""
+    acabado = threading.Event()
+    plazos = []
+
+    def responder(r: httpx.Request) -> httpx.Response:
+        plazos.append(r.extensions["timeout"])
+        if r.url.params["tokenIn"] == f"0x{BTC.hex()}":
+            assert acabado.wait(5)
+            cliente.hasta = 0
+        elif r.url.params["amountIn"] == str(3_000_000 * 10**18 // 2_000):  # la última
+            acabado.set()
+        return error(4008)
+
+    cliente = kyber(responder)
+    cliente.hasta = time.monotonic() + 9
+    medida = medir([mercado(), mercado(BTC)], ORACULO, cliente)
+    assert medida[BTC, DOLAR] is None
+    assert medida[ETH, DOLAR] == Liquidez({10_000: 0, 30_000: 0, 300_000: 0, 3_000_000: 0})
+    assert len(plazos) == 4 + 1
+    assert all(t["connect"] <= 3 and t["read"] <= 3 for t in plazos)
+    turno = cliente.turnos.siguiente
+    assert medir([mercado()], ORACULO, cliente) == {(ETH, DOLAR): None}
+    assert cliente.turnos.siguiente == turno  # ni siquiera espera su turno
+
+
+def test_reintentar_no_pasa_del_plazo(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(KyberSwap, "CADA", 0)
+    esperas: list[float] = []
+    cliente = kyber(lambda _: httpx.Response(503), esperas)
+    cliente.hasta = time.monotonic() + 3
+    with pytest.raises(RuntimeError, match="KyberSwap"):
+        cliente.vender(ETH, DOLAR, 1)
+    assert esperas == [2, pytest.approx(3, abs=0.5), pytest.approx(3, abs=0.5)]
 
 
 def test_sin_red_tambien_es_un_error() -> None:

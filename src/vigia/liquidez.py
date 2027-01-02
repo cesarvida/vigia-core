@@ -16,6 +16,7 @@ Tres límites de la medida:
 - Dos garantías pueden vender en los mismos fondos, y Aave también. Se mide cada par por separado.
 """
 
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +28,7 @@ import numpy as np
 from vigia.cartera import Mercado
 from vigia.indexer import morpho_posiciones
 from vigia.risk.salud import ESCALA_ORACULO_MORPHO
-from vigia.rpc import LlamarLote
+from vigia.rpc import ABRIR, LlamarLote
 from vigia.velas import Turnos
 
 ESCALA = (10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000)
@@ -81,7 +82,10 @@ def _aguanta(venta: float, cobrado: float) -> bool:
 
 
 class KyberSwap:
-    """``espera`` y ``transport`` solo se cambian en los tests, para no dormir ni usar la red."""
+    """Desde el instante ``hasta`` (de ``time.monotonic``) no pregunta más: da un error.
+
+    ``espera`` y ``transport`` solo se cambian en los tests, para no dormir ni usar la red.
+    """
 
     URL = "https://aggregator-api.kyberswap.com/base/api/v1/routes"
     CADA = 0.5
@@ -90,13 +94,15 @@ class KyberSwap:
     def __init__(
         self,
         reintentos: int = 3,
+        hasta: float = math.inf,
         espera: Callable[[float], None] = time.sleep,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.reintentos = reintentos
+        self.hasta = hasta
         self.espera = espera
         self.turnos = Turnos(self.CADA, espera=espera)
-        self.http = httpx.Client(timeout=10, transport=transport)
+        self.http = httpx.Client(transport=transport)
 
     def vender(self, token: bytes, por: bytes, cantidad: int) -> int:
         """Cuánto ``por`` darían por ``cantidad`` de ``token``, en unidades mínimas. 0 sin ruta.
@@ -111,10 +117,15 @@ class KyberSwap:
         fallo = ""
         for intento in range(self.reintentos + 1):
             if intento:
-                self.espera(2.0**intento)
+                self.espera(min(2.0**intento, max(0.0, self.hasta - time.monotonic())))
+            self._queda()  # sin tiempo, tampoco se espera el turno
             self.turnos.esperar()
+            queda = self._queda()
             try:
-                r = self.http.get(self.URL, params=params)
+                # Cada fase (abrir, cifrar y leer) tiene su propio plazo: se reparte lo que queda
+                plazo = min(10.0, queda / 3)
+                plazos = httpx.Timeout(plazo, connect=min(plazo, ABRIR))
+                r = self.http.get(self.URL, params=params, timeout=plazos)
             except httpx.HTTPError as e:
                 fallo = f"fallo de red ({type(e).__name__})"
                 continue
@@ -130,6 +141,13 @@ class KyberSwap:
             except (ValueError, KeyError, TypeError, httpx.HTTPStatusError) as e:
                 raise RuntimeError(f"KyberSwap respondió {r.status_code}: {r.text[:200]}") from e
         raise RuntimeError(f"KyberSwap no contesta tras {self.reintentos} reintentos: {fallo}")
+
+    def _queda(self) -> float:
+        """Segundos que quedan para preguntar."""
+        queda = self.hasta - time.monotonic()
+        if queda <= 0:
+            raise RuntimeError("se acabó el tiempo para preguntar a KyberSwap")
+        return queda
 
 
 type Par = tuple[bytes, bytes]

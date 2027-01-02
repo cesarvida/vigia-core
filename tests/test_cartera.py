@@ -386,7 +386,9 @@ def test_el_programa_ensena_cada_escenario(capsys: pytest.CaptureFixture[str]) -
     # La cabecera del histórico es la suya: sus dos columnas acaban donde las de su fila
     cabecera, fila = historico.splitlines()[1:3]
     assert cabecera.index("|") == fila.index("|")
-    assert "1 garantías sin clasificar caen como las volátiles: 700,000 $" in texto
+    assert (
+        "1 garantías sin clasificar caen como las volátiles: en Morpho respaldan 700,000 $" in texto
+    )
     assert "Histórico           RARO/USDC 0.035\n" in texto
 
 
@@ -484,6 +486,17 @@ def test_dos_mercados_del_mismo_par_con_oraculos_distintos(
     estres.ensenar_liquidez(c, {(WETH, USDC): Liquidez({1_000_000: 1_000_000.0})})
     fila = capsys.readouterr().out.splitlines()[-1]
     assert " ".join(fila.split()) == "WETH/USDC 1.00 0.00 0.00 0.00 0.80 0.63 0.63 0.70 0.73 0.73"
+
+
+def test_un_oraculo_a_cero_no_corta_la_liquidez(capsys: pytest.CaptureFixture[str]) -> None:
+    """La garantía no vale nada: se pierde toda la deuda, 500 $."""
+    c = cartera.Cartera(
+        [replace(mercado((10**18, 1_000 * 10**6)), precio=0, usd=500.0)],
+        SIN_AAVE, 1_000, 900, tf.T, [], 0,
+    )  # fmt: skip
+    estres.ensenar_liquidez(c, {(WETH, USDC): Liquidez({10_000: 10_000.0})})
+    fila = capsys.readouterr().out.splitlines()[-1]
+    assert " ".join(fila.split()) == "WETH/USDC 0.01 0.00 0.50 0.50 0.00 0.50 0.50 0.00 0.50 0.50"
 
 
 def test_el_programa_entero(con: Conexion, capsys: pytest.CaptureFixture[str]) -> None:
