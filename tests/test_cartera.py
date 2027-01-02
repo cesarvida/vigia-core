@@ -71,6 +71,23 @@ def test_un_token_ajeno_no_cambia_nada() -> None:
     assert m.estres({RARO: -9_000}) == m.estres({})
 
 
+def test_si_el_oraculo_no_lo_ve_no_hay_liquidaciones_pero_si_perdida() -> None:
+    """Como en ``test_cae_la_garantia``, pero el oráculo sigue diciendo que el WETH vale 2.000."""
+    m = mercado((10**18, 1_000 * 10**6))
+    r = m.estres({}, {WETH: -6_000})
+    assert (r.deuda, r.en_riesgo) == (500.0, 0.0)
+    assert r.incobrable == pytest.approx(233.6 * 0.5)
+    # El oráculo ve media caída: a 1.000 USDC ya se puede liquidar, y se pierde lo mismo
+    assert m.estres({WETH: -5_000}, {WETH: -6_000}) == cartera.Resultado(500, 500, r.incobrable)
+    # Lo prestado también puede valer menos de lo que dice el oráculo: se deben menos dólares
+    assert m.estres({}, {USDC: -5_000}) == cartera.Resultado(250, 0, 0)
+
+
+def test_la_caida_uniforme_es_la_de_la_garantia() -> None:
+    m = mercado((10**18, 1_000 * 10**6))
+    assert m.uniforme(-6_000) == m.estres({WETH: -6_000})
+
+
 # ------------------------------------------------------------------------------ qué mercados entran
 
 
@@ -144,6 +161,7 @@ def test_lee_la_cartera_entera(con: Conexion) -> None:
     assert bueno.deuda == pytest.approx(999.0)
     assert [(f.motivo, f.posiciones) for f in c.fuera] == [("oráculo roto", 1)]
     assert c.desajustes == 0
+    assert c.garantias == {m.garantia for m in c.mercados} | {WETH, USDC}  # y los dos de Aave
     assert c.ts == tf.HORAS[tf.BLOQUE_AAVE]  # la del más antiguo de los dos
 
 
@@ -172,6 +190,56 @@ def test_aave_con_una_caida_por_activo(con: Conexion) -> None:
     assert r.incobrable == pytest.approx(238.095238, abs=1e-6)
     r = aave.estres({WETH: -6_000, USDC: -5_000})  # la deuda también cae: 500 $, y 640 de límite
     assert (r.deuda, r.en_riesgo) == (500.0, 0.0)
+
+
+def test_en_aave_tambien_puede_no_verlo_el_oraculo(con: Conexion) -> None:
+    tf.historia(con)
+    aave = con_premio(leer(con).aave)
+    visto, r = aave.estres({WETH: -6_000}), aave.estres({}, {WETH: -6_000})
+    assert visto.en_riesgo == 1_000.0
+    assert r == cartera.Resultado(1_000.0, 0.0, visto.incobrable)
+    assert aave.estres({RARO: -9_000}) == aave.hoy  # no es un activo de Aave
+
+
+def test_en_la_caida_uniforme_de_aave_la_deuda_no_cae(con: Conexion) -> None:
+    """Luis tiene 1 WETH a 2.000 $ y debe 0,75 WETH: su HF es 0,80 / 0,75 = 1,067.
+
+    Si cae el WETH, no se entera. Si cae la garantía frente a la deuda un 10 %, baja a 0,96; y con
+    un 30 %, se cobran 1.400 / 1,05 = 1.333,33 de los 1.500 $.
+    """
+    tf.historia(con)
+    aave = con_premio(leer(con).aave)
+    [luis] = [
+        [replace(p, deuda=0 if p.deuda else 75 * 10**16) for p in lista if p.activo == WETH]
+        for lista in aave.cuentas.cuentas.values()
+    ]
+    aave = replace(aave, cuentas=replace(aave.cuentas, cuentas={tf.LUIS: luis}))
+    assert aave.estres({WETH: -3_000}) == cartera.Resultado(1_050.0, 0.0, 0.0)
+    assert aave.uniforme(0) == aave.hoy == cartera.Resultado(1_500.0, 0.0, 0.0)
+    assert aave.uniforme(-1_000) == cartera.Resultado(1_500.0, 1_500.0, 0.0)
+    assert aave.uniforme(-3_000).incobrable == pytest.approx(166.666667, abs=1e-6)
+
+
+def test_un_salto_solo_cambia_las_cuentas_que_lo_tienen(con: Conexion) -> None:
+    """Eva debe lo mismo que Luis, pero su garantía es USDC: que caiga el WETH no la toca."""
+    tf.historia(con)
+    aave = con_premio(leer(con).aave)
+    de_luis = aave.cuentas.cuentas[tf.LUIS]
+    de_eva = [
+        replace(p, direccion=tf.EVA, garantia=True, depositado=1_500 * 10**6)
+        for p in de_luis
+        if p.activo == USDC
+    ]
+    reglas = aave.datos.reglas
+    reglas = replace(reglas, liquidacion={**reglas.liquidacion, USDC: (8_000, 10_500)})
+    aave = cartera.Aave(
+        replace(aave.cuentas, cuentas={tf.LUIS: de_luis, tf.EVA: de_eva}),
+        replace(aave.datos, reglas=reglas),
+    )
+    assert aave.hoy == cartera.Resultado(2_000.0, 0.0, 0.0)
+    r = aave.estres({WETH: -6_000})
+    assert (r.deuda, r.en_riesgo) == (2_000.0, 1_000.0)
+    assert r.incobrable == pytest.approx(238.095238, abs=1e-6)
 
 
 def test_cada_cuenta_de_aave_responde_con_lo_suyo(con: Conexion) -> None:
@@ -276,6 +344,85 @@ def test_el_programa_dice_cuanto_falta(capsys: pytest.CaptureFixture[str]) -> No
 
 def test_el_programa_avisa_si_los_datos_son_viejos(capsys: pytest.CaptureFixture[str]) -> None:
     assert "OJO: son de hace 72.0 h" in lo_que_ensena(capsys, [], [], retraso=72 * 3600)
+
+
+def filas(texto: str) -> dict[str, list[tuple[float, float]]]:
+    """Nombre de la fila → sus celdas (en riesgo, incobrable), de Morpho y después de Aave."""
+    return {
+        linea[:28].strip(): [
+            (float(x), float(y)) for x, y in re.findall(r"([\d.,]+)/ *([\d.]+)", linea[28:])
+        ]
+        for linea in texto.split("\nEscenarios")[1].split("\nDónde se pierde")[0].splitlines()
+    }
+
+
+def test_el_programa_ensena_cada_escenario(capsys: pytest.CaptureFixture[str]) -> None:
+    """1.000 WETH y 1,4 millones de USDC a 0,5 $, y lo mismo con una garantía sin clasificar."""
+    weth = mercado((10**21, 1_400_000 * 10**6))
+    raro = replace(weth, id=tf.M_RARO, garantia=RARO, nombre="RARO/USDC")
+    texto = lo_que_ensena(capsys, [weth, raro], [])
+    f = filas(texto)
+    nada = [(0.0, 0.0)] * 3
+    assert f["Caída uniforme"] == [(0.0, 0.0), (1.4, 0.0), (1.4, 0.059), *nada]
+    assert f["Todas las volátiles"] == f["Caída uniforme"]
+    assert f["Solo ETH"] == [(0.0, 0.0), (0.7, 0.0), (0.7, 0.029), *nada]
+    assert "Solo BTC" not in f  # no toca ninguno de los dos
+    assert f"{len(estres.escenarios.VOLATILES) - 1} más, sin añadir 100,000 $" in texto
+    assert f"{len(estres.escenarios.ESTABLES) + 2} más, sin añadir 100,000 $" in texto
+    # ETH cayó un 23,4 %, y con eso solo hay riesgo. La que no está clasificada cae lo que BTC, un
+    # 30,56 %: se cobran 1.388.800 · 0,958 USDC y faltan 69.530, a 0,5 $
+    assert f["28-nov a 5-dic-2026"] == [(1.4, 0.035), (0.0, 0.0)]
+    hipoteticos, historico = texto.split("Hipotéticos")[1].split("Histórico:")
+    assert "Solo ETH" in hipoteticos
+    assert "28-nov" in historico
+    # La cabecera del histórico es la suya: sus dos columnas acaban donde las de su fila
+    cabecera, fila = historico.splitlines()[1:3]
+    assert cabecera.index("|") == fila.index("|")
+    assert "1 garantías sin clasificar caen como las volátiles: 700,000 $" in texto
+    assert "Histórico           RARO/USDC 0.035\n" in texto
+
+
+def test_el_programa_ensena_lo_que_el_oraculo_no_ve(capsys: pytest.CaptureFixture[str]) -> None:
+    usde = bytes.fromhex(estres.escenarios.ESTABLES["USDe"])
+    m = replace(mercado((10**21, 1_700_000 * 10**6)), garantia=usde)
+    f = filas(lo_que_ensena(capsys, [m], []))
+    # Vale 1.000.000 $ y debe 850.000: con un -30 %, se cobran 700.000 / 1,0438 = 670.600
+    assert f["USDe sin paridad"][:3] == [(0.0, 0.0), (0.0, 0.084), (0.0, 0.179)]
+    assert f["Todas las volátiles"] == [(0.0, 0.0)] * 6
+
+
+def test_el_programa_ensena_aave_en_cada_escenario(capsys: pytest.CaptureFixture[str]) -> None:
+    """20 cbBTC a 100.000 $, con umbral 0,80 y un 5 % de premio, y 1,5 M$ de deuda."""
+    cbbtc = bytes.fromhex(estres.escenarios.CBBTC)
+    ana = [
+        AP.Posicion(cbbtc, b"", 20 * 10**8, 0, True, 0),
+        AP.Posicion(USDC, b"", 0, 1_500_000 * 10**6, False, 0),
+    ]
+    reglas = AP.Reglas({cbbtc: (8_000, 10_500), USDC: (0, 0)}, {cbbtc: 8, USDC: 6}, {})
+    precios, indices = {cbbtc: 10**13, USDC: 10**8}, dict.fromkeys((cbbtc, USDC), (AP.RAY, AP.RAY))
+    aave = cartera.Aave(
+        fotografiar.CuentasAave(900, {b"": ana}), fotografiar.DatosAave(precios, indices, reglas)
+    )
+    estres.ensenar_escenarios(cartera.Cartera([], aave, 1_000, 900, tf.T, [], 0))
+    f = filas(capsys.readouterr().out)
+    # Con un -30 %, se cobran 1.400.000 / 1,05 y faltan 166.667 $
+    visto = [(1.5, 0.0), (1.5, 0.0), (1.5, 0.167)]
+    for nombre in ("Caída uniforme", "Todas las volátiles", "Solo BTC"):
+        assert f[nombre] == [(0.0, 0.0)] * 3 + visto
+    assert f["cbBTC, separado de BTC"][3:] == [(0.0, 0.0), (0.0, 0.0), (0.0, 0.167)]
+    assert f["28-nov a 5-dic-2026"] == [(0.0, 0.0), (1.5, 0.177)]
+
+
+def test_el_programa_ordena_por_lo_que_se_pierde(capsys: pytest.CaptureFixture[str]) -> None:
+    """El de USDe debe menos, pero pierde más con la caída uniforme, y nada con las demás."""
+    weth = mercado((10**21, 1_400_000 * 10**6), (10**22, 10**12))
+    usde = bytes.fromhex(estres.escenarios.ESTABLES["USDe"])
+    otro = replace(
+        mercado((10**21, 1_700_000 * 10**6)), id=tf.M_RARO, garantia=usde, nombre="USDe/USDC"
+    )
+    peores = lo_que_ensena(capsys, [weth, otro], []).split("Dónde se pierde")[1]
+    assert "Caída uniforme      USDe/USDC 0.179; WETH/USDC 0.029\n" in peores
+    assert "Todas las volátiles WETH/USDC 0.029\n" in peores
 
 
 def test_el_programa_entero(con: Conexion, capsys: pytest.CaptureFixture[str]) -> None:
