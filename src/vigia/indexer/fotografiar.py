@@ -72,6 +72,26 @@ class CuentasAave:
 
 
 @dataclass(frozen=True)
+class DatosMorpho:
+    """Lo que no está en la base de datos: lo que dicen el nodo y DefiLlama en ese bloque."""
+
+    al_dia: Mapping[bytes, MP.DeudaMercado]  # mercado → deuda total, con los intereses
+    precios: Mapping[bytes, int | None]  # del oráculo; None si falla
+    lltv: Mapping[bytes, int]
+    usd: Mapping[str, float]  # token prestado → dólares; sin los que no tienen un precio de fiar
+    desajustes: int  # mercados cuya deuda reconstruida no coincide con la del contrato
+
+
+@dataclass(frozen=True)
+class DatosAave:
+    """Lo que dice el contrato de Aave en ese bloque."""
+
+    precios: Mapping[bytes, int]
+    indices: Mapping[bytes, tuple[int, int]]
+    reglas: AP.Reglas
+
+
+@dataclass(frozen=True)
 class Foto:
     protocolo: str  # "morpho" o "aave"
     mercado: str  # en Aave, el Pool: cada cuenta es una sola posición
@@ -144,29 +164,44 @@ def leer(con: Conexion) -> tuple[PosicionesMorpho, CuentasAave]:
 # ------------------------------------------------------------------------------------- calcular
 
 
-def _morpho(
-    m: PosicionesMorpho, ts: int, llamar: LlamarLote, cliente: ClienteDefiLlama | None
-) -> Tanda:
+def datos_morpho(
+    m: PosicionesMorpho, ts: int, llamar: LlamarLote, cliente: ClienteDefiLlama | None = None
+) -> DatosMorpho:
+    """Precios, LLTV y deudas al día de los mercados de esas posiciones. ``ts``: hora del bloque."""
     mercados = sorted({p.mercado for p in m.posiciones})
     estados = MP.leer_estados(llamar, mercados, m.bloque)
     tasas = MP.leer_tasas(llamar, m.params, estados, m.bloque)
     oraculos = {x: MP.oraculo_y_lltv(m.params[x][1]) for x in mercados}
     de_oraculo = MP.leer_precios(llamar, {x: o for x, (o, _) in oraculos.items()}, m.bloque)
-    tokens = {m.prestado[x] for x in mercados}
-    en_dolares = precios.precios_en(tokens, ts, cliente=cliente)
+    en_dolares = precios.precios_en({m.prestado[x] for x in mercados}, ts, cliente=cliente)
     if mercados and not en_dolares:
         raise RuntimeError("DefiLlama no ha dado ningún precio")
-    usd = {d: p.usd for d, p in en_dolares.items() if p.confianza >= CONFIANZA_MINIMA}
     # Los totales, del contrato en ese bloque; las participaciones de cada uno, de los eventos
     al_dia = {
         x: fotos.deuda_al_dia(estados[x].deuda, tasas[x], ts - estados[x].actualizado)
         for x in mercados
     }
+    return DatosMorpho(
+        al_dia,
+        de_oraculo,
+        {x: lltv for x, (_, lltv) in oraculos.items()},
+        {d: p.usd for d, p in en_dolares.items() if p.confianza >= CONFIANZA_MINIMA},
+        # Sin los intereses pendientes, la deuda sumada desde los eventos es la que guarda el
+        # contrato. Si no lo es, pueden faltar eventos, y entonces tampoco son de fiar las
+        # participaciones
+        sum(m.deudas[x] != estados[x].deuda for x in mercados),
+    )
+
+
+def _morpho(
+    m: PosicionesMorpho, ts: int, llamar: LlamarLote, cliente: ClienteDefiLlama | None
+) -> Tanda:
+    d = datos_morpho(m, ts, llamar, cliente)
     calculadas: list[Foto] = []
     sin_oraculo = sin_decimales = 0
     for p in m.posiciones:
         x = p.mercado
-        precio = de_oraculo[x]
+        precio = d.precios[x]
         de_garantia, de_prestado = m.decimales[x]
         if precio is None:
             sin_oraculo += 1
@@ -175,32 +210,35 @@ def _morpho(
         else:
             cifras = fotos.morpho(
                 p.garantia,
-                al_dia[x].de(p.participaciones),
+                d.al_dia[x].de(p.participaciones),
                 precio,
-                oraculos[x][1],
+                d.lltv[x],
                 de_garantia,
                 de_prestado,
-                usd.get(m.prestado[x]),
+                d.usd.get(m.prestado[x]),
             )
             direccion = "0x" + p.direccion.hex()
             calculadas.append(Foto("morpho", "0x" + x.hex(), direccion, m.bloque, ts, cifras))
-    # Sin los intereses pendientes, la deuda sumada desde los eventos es la que guarda el contrato.
-    # Si no lo es, pueden faltar eventos, y entonces tampoco son de fiar las participaciones
-    desajustes = sum(m.deudas[x] != estados[x].deuda for x in mercados)
-    sin_precio = sorted(tokens - usd.keys())
-    return Tanda(calculadas, sin_oraculo, sin_decimales, desajustes, sin_precio=sin_precio)
+    sin_precio = sorted({m.prestado[x] for x in d.al_dia} - d.usd.keys())
+    return Tanda(calculadas, sin_oraculo, sin_decimales, d.desajustes, sin_precio=sin_precio)
 
 
-def _aave(a: CuentasAave, ts: int, llamar: LlamarLote) -> list[Foto]:
+def datos_aave(a: CuentasAave, llamar: LlamarLote) -> DatosAave:
+    """Precios, índices y reglas de los activos de esas cuentas, en su bloque."""
     activos = sorted({q.activo for lista in a.cuentas.values() for q in lista})
-    if not activos:
-        return []
     de_oraculo = AP.leer_precios(llamar, activos, a.bloque)
     indices = AP.leer_indices(llamar, activos, a.bloque)
     # Las reglas, del contrato en el bloque de la foto: las guardadas en la base de datos van con
     # el bloque en que se leyeron, que puede ser posterior (un activo nuevo aún no estaría)
     reservas = aave_reservas.leer_reservas(llamar, a.bloque)
     reglas = AP.reglas_de(reservas, aave_reservas.leer_emodes(llamar, a.bloque))
+    return DatosAave(de_oraculo, indices, reglas)
+
+
+def _aave(a: CuentasAave, ts: int, llamar: LlamarLote) -> list[Foto]:
+    if not a.cuentas:
+        return []
+    d = datos_aave(a, llamar)
     pool = aave.POOL.lower()
     return [
         Foto(
@@ -209,7 +247,7 @@ def _aave(a: CuentasAave, ts: int, llamar: LlamarLote) -> list[Foto]:
             "0x" + usuario.hex(),
             a.bloque,
             ts,
-            fotos.aave(fotos.saldos_aave(lista, indices, de_oraculo, reglas, a.bloque)),
+            fotos.aave(fotos.saldos_aave(lista, d.indices, d.precios, d.reglas, a.bloque)),
         )
         for usuario, lista in a.cuentas.items()
     ]
