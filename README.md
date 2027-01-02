@@ -7,7 +7,7 @@
 
 Este repositorio es el núcleo abierto: el indexador de eventos y el motor de riesgo determinista. Empieza por **Morpho Blue** y **Aave V3** en la red **Base**.
 
-> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave (con sus garantías y su e-Mode), que coinciden con los contratos en todos los mercados y activos, y el factor de salud de cada posición, igual a la unidad que el de la cadena. La ingesta en directo hace además una foto del HF cada hora. También están el precio cada 5 minutos y la volatilidad de las 17 garantías que más deuda han respaldado desde enero de 2025. Y el motor de riesgo calcula ya lo lejos que está una posición de liquidarse y la probabilidad de referencia de que llegue en unas horas. Falta todo lo que viene después.
+> Estado: en construcción (fase 1, datos on-chain). Ya funcionan el histórico y la ingesta en directo de Morpho Blue y Aave V3 en Base, y la reconstrucción de las posiciones de Morpho y de Aave (con sus garantías y su e-Mode), que coinciden con los contratos en todos los mercados y activos, y el factor de salud de cada posición, igual a la unidad que el de la cadena. La ingesta en directo hace además una foto del HF cada hora. También están el precio cada 5 minutos y la volatilidad de las 17 garantías que más deuda han respaldado desde enero de 2025. Y el motor de riesgo calcula ya lo lejos que está una posición de liquidarse y la probabilidad de referencia de que llegue en unas horas, y prueba la cartera entera ante caídas de precios: cuánta deuda se podría liquidar y cuánta se perdería, también si no hay quien compre la garantía. Falta todo lo que viene después.
 
 ## Alcance
 
@@ -97,6 +97,7 @@ Con los datos dentro:
 | Velas de 5 minutos de Coinbase y Binance desde enero de 2025, sin cuenta (unos 10 minutos la primera vez; después sigue por donde iba) | `scripts/velas.py` |
 | Tipo de cambio, hora a hora, de las garantías que no cotizan en esas bolsas (wstETH, LBTC…) y qué precio en dólares sale. Sin cuenta; necesita los eventos de Aave (una media hora la primera vez; después sigue por donde iba) | `scripts/tasas.py` |
 | Cuánto se mueve cada garantía: la volatilidad de ahora, la habitual y la máxima desde enero de 2025 | `scripts/volatilidad.py` |
+| Prueba de estrés: cuánta deuda se podría liquidar y cuánta se perdería si caen los precios, en los 20 mercados de Morpho con más deuda y en Aave, con cinco escenarios y la liquidez de los DEX (menos de un minuto) | `scripts/estres.py` |
 | Reglas de riesgo de Aave | `scripts/reservas_aave.py` |
 | Avisos por Telegram si algo se para y cuando se arregla, y un resumen al día (no termina nunca) | `scripts/avisos.py` |
 | Usuarios de la base de datos que solo pueden leer | `scripts/usuarios.py` |
@@ -174,7 +175,7 @@ src/vigia/
 │   ├── directo.py     ingesta en directo
 │   ├── getlogs.py     eventos nuevos, con eth_getLogs
 │   └── …
-├── risk/          factor de salud, fotos, volatilidad y probabilidad de liquidación
+├── risk/          factor de salud, fotos, volatilidad, probabilidad de liquidación y estrés
 ├── calidad/       controles de los datos, con un informe por día
 ├── rpc.py         lectura de la blockchain (con multicall.py)
 ├── colaterales.py  las garantías con más deuda de cada trimestre
@@ -182,6 +183,9 @@ src/vigia/
 ├── velas.py       precios de 5 minutos de Coinbase y Binance
 ├── tasas.py       tipos de cambio que publican los contratos
 ├── cotizaciones.py  precio en dólares de cada garantía, cada 5 minutos
+├── cartera.py     todas las posiciones con deuda, para la prueba de estrés
+├── escenarios.py  cuánto cae cada activo en cada escenario
+├── liquidez.py    cuánta garantía compran los DEX sin hundir el precio
 ├── vigilante.py   qué se vigila y cuándo se avisa al operador
 ├── alerts/        envío de mensajes (Telegram)
 └── migraciones.py puesta al día del esquema
